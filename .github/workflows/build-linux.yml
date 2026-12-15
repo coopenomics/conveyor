@@ -61,14 +61,29 @@ jobs:
       - name: Package linux/amd64 bundle
         run: |
           set -euo pipefail
+          VERSION="conveyor-$(git rev-parse --short HEAD)"
+          COMMIT="$(git rev-parse HEAD)"
           mkdir -p dist/conveyor/bin
           cp apps/backend/bin/kandev dist/conveyor/bin/kandev
           cp apps/backend/bin/agentctl dist/conveyor/bin/agentctl
-          if [ -f dist/kandev/remote-helpers.json ]; then
-            cp dist/kandev/remote-helpers.json dist/conveyor/remote-helpers.json
-          else
-            echo '{}' > dist/conveyor/remote-helpers.json
-          fi
+          AGENT_SHA="$(sha256sum apps/backend/bin/agentctl | awk '{print $1}')"
+          AGENT_SIZE="$(stat -c%s apps/backend/bin/agentctl)"
+          cat > dist/conveyor/remote-helpers.json << EOF
+          {
+            "schema_version": 1,
+            "version": "${VERSION}",
+            "commit": "${COMMIT}",
+            "variant": "standard",
+            "helpers": [
+              {
+                "platform": "linux/amd64",
+                "asset": "agentctl-linux-amd64.gz",
+                "sha256": "${AGENT_SHA}",
+                "size_bytes": ${AGENT_SIZE}
+              }
+            ]
+          }
+          EOF
           tar -czf dist/conveyor-linux-amd64.tar.gz -C dist conveyor
           sha256sum dist/conveyor-linux-amd64.tar.gz > dist/conveyor-linux-amd64.tar.gz.sha256
           ls -lh dist/conveyor-linux-amd64.tar.gz
