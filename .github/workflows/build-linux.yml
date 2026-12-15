@@ -102,3 +102,23 @@ jobs:
               --title "Conveyor latest-main (linux/amd64)" \
               --notes "$NOTES"
           fi
+
+      - name: Trigger Semaphore deploy webhook
+        if: github.ref == 'refs/heads/main'
+        env:
+          WEBHOOK_URL: ${{ secrets.SEMAPHORE_CONVEYOR_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "ERROR: SEMAPHORE_CONVEYOR_WEBHOOK_URL secret is not set" >&2
+            exit 1
+          fi
+          HTTP_CODE=$(curl -sS -o /tmp/webhook-resp.txt -w "%{http_code}" -X POST "$WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d "{\"ref\":\"refs/heads/main\",\"sha\":\"${{ github.sha }}\",\"repo\":\"${{ github.repository }}\"}")
+          echo "Semaphore webhook HTTP status: ${HTTP_CODE}"
+          cat /tmp/webhook-resp.txt || true
+          echo ""
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi
