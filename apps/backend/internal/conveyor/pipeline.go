@@ -663,6 +663,9 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 	if wsID == "" {
 		return "", fmt.Errorf("no workspace available")
 	}
+	if len(repos) == 0 {
+		return "", fmt.Errorf("сначала выберите репозиторий компонента (кнопка «Репозитории» в шапке)")
+	}
 
 	meta := map[string]interface{}{
 		"conveyor_pipeline_id": p.ID,

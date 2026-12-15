@@ -203,9 +203,6 @@ func (b *BlagoBridge) resolveDefaults(ctx context.Context, workspaceID, workflow
 			repos = append(repos, taskservice.TaskRepositoryInput{RepositoryID: rid})
 		}
 	}
-	if len(repos) == 0 && len(cat.Repositories) > 0 {
-		repos = append(repos, taskservice.TaskRepositoryInput{RepositoryID: cat.Repositories[0].ID})
-	}
 	return workspaceID, workflowID, agentProfileID, repos
 }
 
@@ -261,6 +258,9 @@ func (b *BlagoBridge) LaunchIssue(ctx context.Context, issueID string, req Launc
 	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, req.WorkspaceID, req.WorkflowID, req.AgentProfileID, repoIDs)
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
+	}
+	if len(repos) == 0 {
+		return nil, fmt.Errorf("сначала выберите репозиторий компонента (кнопка «Репозитории» в шапке)")
 	}
 
 	blagoUser := b.CurrentUserBlagoUsername(ctx)
@@ -350,6 +350,9 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
 	}
+	if len(repos) == 0 {
+		return nil, fmt.Errorf("сначала выберите репозиторий компонента (кнопка «Репозитории» в шапке)")
+	}
 
 	prompt := fmt.Sprintf(
 		"Ты — **Агент-оркестратор компонента #%s «%s»** (проект #%s) в системе BLAGODEV.\n\n"+
@@ -431,6 +434,9 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, workspaceID, workflowID, agentProfileID, comp.RepoIDs)
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
+	}
+	if len(repos) == 0 {
+		return nil, fmt.Errorf("сначала выберите репозиторий компонента (кнопка «Репозитории» в шапке)")
 	}
 
 	desc := fmt.Sprintf(
