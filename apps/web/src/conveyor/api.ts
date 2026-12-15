@@ -386,6 +386,17 @@ export function launchBMADPhase(
   return postJson<LaunchResult>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/bmad-phase`, payload);
 }
 
+export interface GlobalActiveMasterTimer {
+  active_log: MasterTimeLog | null;
+  component_title?: string;
+  project_blago_id?: string;
+  project_title?: string;
+}
+
+export function getGlobalActiveMasterTimer() {
+  return fetchJson<GlobalActiveMasterTimer>("/api/v1/conveyor/time/active", { cache: "no-store" });
+}
+
 export function getMasterTime(componentId: string) {
   return fetchJson<MasterTimeSummary>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time`, {
     cache: "no-store",
@@ -403,6 +414,13 @@ export function stopMasterTime(componentId: string, note = "", minutes = 0) {
   return postJson<MasterTimeSummary>(
     `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time/stop`,
     { note, minutes },
+  );
+}
+
+export function logManualMasterTime(componentId: string, minutes: number, note = "") {
+  return postJson<MasterTimeSummary>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time/manual`,
+    { minutes, note },
   );
 }
 

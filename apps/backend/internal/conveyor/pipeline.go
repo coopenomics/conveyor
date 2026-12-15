@@ -408,6 +408,9 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 	if err := ValidatePipelineTransition(p.Stage, req.TargetStage, p.DocsRequired); err != nil {
 		return nil, err
 	}
+	if req.TargetStage == PipeAudit && len(p.PRs) == 0 {
+		return nil, fmt.Errorf("нельзя перейти в Аудит без привязанного PR: создайте релизный PR на этапе «Дев» и привяжите его через кнопку «PR» или MCP blago_attach_pr")
+	}
 
 	prevStage := p.Stage
 	p.Stage = req.TargetStage
@@ -588,7 +591,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		return "", nil
 	}
 
-	prListText := "Привязанных PR пока нет — создай релизный PR в репозитории компонента и зарегистрируй его через MCP `blago_attach_pr`."
+	prListText := "К релизу не привязан ни один PR."
 	if len(p.PRs) > 0 {
 		var lines []string
 		for _, pr := range p.PRs {
@@ -604,8 +607,8 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		preferredRole = "аудитор"
 		prompt = fmt.Sprintf(
 			"Автоматический этап конвейера: **Аудит и правки (раунд %d)** для компонента **#%s %s**.\n\n%s\n\n"+
-				"1. Используй скиллы `bmad-code-review` и `bmad-review-edge-case-hunter` для проверки привязанных PR.\n"+
-				"2. Проверь диффы, тайпчеки и тесты в репозиториях компонента.\n"+
+				"1. **Жёсткое правило входа:** первым шагом проверь список PR через MCP `blago_get_pipeline_state`. Если привязанных PR нет — **НЕ создавай PR сам и НЕ проводи аудит**, немедленно остановись и сообщи Мастеру вернуть конвейер на этап «Дев» для создания и привязки релизного PR.\n"+
+				"2. Если PR привязаны — используй скиллы `bmad-code-review` и `bmad-review-edge-case-hunter` для проверки привязанных PR, диффов, тайпчеков и тестов.\n"+
 				"3. Если вносишь правки — оформи fix-PR и зарегистрируй его через `blago_attach_pr` (`kind: \"fix\"`). Если всё чисто — вызови MCP `blago_request_stage_transition` для перехода на следующий этап.",
 			p.AuditRound, comp.BlagoID, comp.Title, prListText,
 		)

@@ -46,7 +46,34 @@ func (b *BlagoBridge) GetMasterTimeSummary(ctx context.Context, componentID stri
 	}, nil
 }
 
+// GlobalActiveMasterTimer describes the single globally running Master timer across all components.
+type GlobalActiveMasterTimer struct {
+	ActiveLog      *MasterTimeLog `json:"active_log"`
+	ComponentTitle string         `json:"component_title,omitempty"`
+	ProjectBlagoID string         `json:"project_blago_id,omitempty"`
+	ProjectTitle   string         `json:"project_title,omitempty"`
+}
+
+// GetGlobalActiveMasterTimer returns whichever Master timer is currently running across all components.
+func (b *BlagoBridge) GetGlobalActiveMasterTimer(ctx context.Context) (*GlobalActiveMasterTimer, error) {
+	active, err := b.store.GetAnyActiveMasterTimeLog(ctx)
+	if err != nil {
+		return &GlobalActiveMasterTimer{ActiveLog: nil}, nil
+	}
+	res := &GlobalActiveMasterTimer{ActiveLog: active}
+	if comp, cerr := b.store.GetComponent(ctx, active.ComponentBlagoID); cerr == nil && comp != nil {
+		res.ComponentTitle = comp.Title
+		res.ProjectBlagoID = comp.ProjectBlagoID
+		if proj, perr := b.store.GetProject(ctx, comp.ProjectBlagoID); perr == nil && proj != nil {
+			res.ProjectTitle = proj.Title
+		}
+	}
+	return res, nil
+}
+
 // StartMasterTimer begins a new Master coordination timer for a component (idempotent if already running).
+// If another component has an active timer, it is stopped and logged automatically first so only one
+// global Master timer runs at a time.
 func (b *BlagoBridge) StartMasterTimer(ctx context.Context, componentID, userID string) (*MasterTimeLog, error) {
 	comp, err := b.store.GetComponent(ctx, componentID)
 	if err != nil {
@@ -55,8 +82,12 @@ func (b *BlagoBridge) StartMasterTimer(ctx context.Context, componentID, userID 
 	if active, err := b.store.GetActiveMasterTimeLog(ctx, comp.BlagoID); err == nil && active != nil {
 		return active, nil
 	}
+	// Auto-stop any active timer on another component so only one Master timer runs globally.
+	if other, err := b.store.GetAnyActiveMasterTimeLog(ctx); err == nil && other != nil && other.ComponentBlagoID != comp.BlagoID {
+		_, _ = b.StopMasterTimer(ctx, other.ComponentBlagoID, "Автостоп при переключении на компонент #"+comp.BlagoID, 0)
+	}
 	if strings.TrimSpace(userID) == "" {
-		userID = b.blagoActiveUsername()
+		userID = b.CurrentUserBlagoUsername(ctx)
 		if userID == "" {
 			userID = "master"
 		}
@@ -67,6 +98,41 @@ func (b *BlagoBridge) StartMasterTimer(ctx context.Context, componentID, userID 
 		BlagoIssueID:     comp.MasterTimeIssueID,
 		StartedAt:        time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+// LogManualMasterTime records explicit hours/minutes directly into the component's Master production task
+// without stopping any currently running timer.
+func (b *BlagoBridge) LogManualMasterTime(ctx context.Context, componentID, note string, minutes int) (*MasterTimeSummary, error) {
+	if minutes <= 0 {
+		return nil, fmt.Errorf("укажите положительное количество минут")
+	}
+	comp, err := b.store.GetComponent(ctx, componentID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+	user := b.CurrentUserBlagoUsername(ctx)
+	if user == "" {
+		user = "master"
+	}
+	created, err := b.store.CreateMasterTimeLog(ctx, MasterTimeLog{
+		ComponentBlagoID: comp.BlagoID,
+		UserID:           user,
+		BlagoIssueID:     comp.MasterTimeIssueID,
+		StartedAt:        nowStr,
+		StoppedAt:        nowStr,
+		Minutes:          minutes,
+		Note:             strings.TrimSpace(note),
+	})
+	if err != nil {
+		return nil, err
+	}
+	issueID, _, synced := b.ensureAndLogMasterIssue(ctx, comp, minutes, strings.TrimSpace(note), now)
+	if err := b.store.FinishMasterTimeLog(ctx, created.ID, issueID, nowStr, minutes, strings.TrimSpace(note), synced); err != nil {
+		return nil, err
+	}
+	return b.GetMasterTimeSummary(ctx, comp.BlagoID)
 }
 
 // StopMasterTimer stops the running timer (or logs explicit manualMinutes), ensures the technical
@@ -100,7 +166,7 @@ func (b *BlagoBridge) StopMasterTimer(ctx context.Context, componentID, note str
 		if minutes <= 0 {
 			return nil, fmt.Errorf("conveyor: no active timer and minutes <= 0")
 		}
-		user := b.blagoActiveUsername()
+		user := b.CurrentUserBlagoUsername(ctx)
 		if user == "" {
 			user = "master"
 		}

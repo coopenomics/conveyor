@@ -55,7 +55,7 @@ import {
 } from "./api";
 import { BlagoAccountBadge } from "./BlagoAccountBadge";
 import { ConveyorMarkdown } from "./ConveyorMarkdown";
-import { MasterTimeWidget } from "./MasterTimeWidget";
+import { GlobalMasterTimerPill, MasterTimeWidget } from "./MasterTimeWidget";
 import { MiniPipelineProgress, PipelineBar, stageLabel } from "./PipelineBar";
 import { TaskDetailRoute } from "../task-detail-route";
 
@@ -519,6 +519,10 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           </div>
 
           <div className="flex items-center gap-2">
+            <GlobalMasterTimerPill
+              onSelectComponent={handleSelectComponent}
+              onError={(m) => setErrorMsg(m)}
+            />
             <BlagoAccountBadge
               onError={(m) => setErrorMsg(m)}
               onAuthChanged={() => {
@@ -782,6 +786,11 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
+                  <GlobalMasterTimerPill
+                    excludeComponentId={detail.component.blago_id}
+                    onSelectComponent={handleSelectComponent}
+                    onError={(m) => setErrorMsg(m)}
+                  />
                   <BlagoAccountBadge
                     onError={(m) => setErrorMsg(m)}
                     onAuthChanged={() => {

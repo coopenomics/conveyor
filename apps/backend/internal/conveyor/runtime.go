@@ -362,7 +362,8 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 			"2. Для управления релизами и задачами вызывай `blago_create_release`, `blago_create_issue_in_release`, `blago_advance_release_stage`, `blago_launch_issue`.\n"+
 			"3. Поддерживай методологию BMAD (`bmad-create-prd`, `bmad-create-architecture`, `bmad-create-ux-design`, `bmad-create-epics-and-stories`, `doc-shoot`). Любая фаза опциональна — действуй по запросу Мастера.\n"+
 			"4. **Жёсткое правило стендов:** работай прямо на поднятых дев-стендах. Не поднимай дубли Docker-стеков в изолированных worktree.\n"+
-			"5. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`.",
+			"5. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`.\n"+
+			"6. **Жёсткое правило PR перед Аудитом:** этап «Аудит» проверяет только привязанные PR и сам PR не создаёт. Перед переходом с этапа «Дев» на «Аудит» создай релизный PR в репозитории компонента и привяжи его URL через MCP `blago_attach_pr` (`kind: \"release\"`).",
 		comp.BlagoID, comp.Title, comp.ProjectBlagoID, comp.Description,
 	)
 
