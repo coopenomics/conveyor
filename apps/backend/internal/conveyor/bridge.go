@@ -27,12 +27,10 @@ type Config struct {
 }
 
 // DefaultConfig resolves BlagoBridge configuration from environment variables.
+// Server-wide ~/blago/production is no longer used; each user authenticates into
+// their own isolated workspace under <KANDEV_HOME_DIR>/blago-users/<user_id>/.
 func DefaultConfig() Config {
-	home, _ := os.UserHomeDir()
 	blagoDir := strings.TrimSpace(os.Getenv("CONVEYOR_BLAGO_DIR"))
-	if blagoDir == "" && home != "" {
-		blagoDir = filepath.Join(home, "blago", "production")
-	}
 	blagoBin := strings.TrimSpace(os.Getenv("CONVEYOR_BLAGO_BIN"))
 	if blagoBin == "" {
 		blagoBin = "blago"
@@ -69,14 +67,17 @@ type BlagoBridge struct {
 	lastError      string
 }
 
-// NewFromEnv initializes Store + CLITransport + BlagoBridge from environment configuration.
+// NewFromEnv initializes Store + BlagoBridge from environment configuration.
 func NewFromEnv(writer, reader *sqlx.DB, logger *zap.Logger) (*BlagoBridge, error) {
 	cfg := DefaultConfig()
 	store, err := NewStore(writer, reader)
 	if err != nil {
 		return nil, err
 	}
-	transport := NewCLITransport(cfg.BlagoBin, cfg.BlagoDir)
+	var transport BlagoTransport
+	if cfg.BlagoDir != "" {
+		transport = NewCLITransport(cfg.BlagoBin, cfg.BlagoDir)
+	}
 	return NewBridge(cfg, store, transport, logger), nil
 }
 
@@ -150,9 +151,36 @@ func (b *BlagoBridge) Start(ctx context.Context) {
 	}()
 
 	if b.cfg.BlagoDir == "" {
-		b.logger.Warn("conveyor BlagoBridge disabled: CONVEYOR_BLAGO_DIR is empty")
-		<-ctx.Done()
-		return
+		// Isolated per-user mode: hydrate snapshot from all active user workspaces and poll them periodically.
+		if accounts, err := b.store.ListActiveUserBlagoAccounts(ctx); err == nil {
+			for _, acc := range accounts {
+				if snap, serr := ScanBlagoDir(acc.BlagoDir); serr == nil {
+					b.mergeSnapshot(snap)
+				}
+			}
+		}
+		var pollTicker *time.Ticker
+		var pollCh <-chan time.Time
+		if b.cfg.PollInterval > 0 {
+			pollTicker = time.NewTicker(b.cfg.PollInterval)
+			defer pollTicker.Stop()
+			pollCh = pollTicker.C
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-pollCh:
+				if accounts, err := b.store.ListActiveUserBlagoAccounts(ctx); err == nil {
+					for _, acc := range accounts {
+						if _, serr := b.SyncUserBlago(ctx, acc.UserID); serr != nil {
+							b.logger.Warn("conveyor periodic user blago sync failed",
+								zap.String("user_id", acc.UserID), zap.Error(serr))
+						}
+					}
+				}
+			}
+		}
 	}
 
 	if err := b.ScanAndSync(ctx); err != nil {

@@ -100,7 +100,7 @@ const defaultBlagoConfigJSON = `{
     "production": {
       "api_url": "https://лк.цифровой-кооператив.рф/backend",
       "chain_url": "https://лк.цифровой-кооператив.рф/api",
-      "chain_id": "6e37f9ac0f0ea717bfdbf57d1dd5d7f0e2d773227d960c910150107036d25a93",
+      "chain_id": "6e37f9ac0f0ea717bfdbf57d1dd5d7f0e2d773227d9659a63bbf86eec0326c1b",
       "label": "Production",
       "coopname": "voskhod"
     }
@@ -116,15 +116,6 @@ func (b *BlagoBridge) ensureUserBlagoWorkspace(userDir string) error {
 	cfgPath := filepath.Join(dotBlago, "config.json")
 	if _, err := os.Stat(cfgPath); err == nil {
 		return nil
-	}
-	// Copy only config.json (never session.*.json) from template dir if available.
-	if b.cfg.BlagoDir != "" {
-		srcCfg := filepath.Join(b.cfg.BlagoDir, ".blago", "config.json")
-		if raw, err := os.ReadFile(srcCfg); err == nil && len(raw) > 0 {
-			if writeErr := os.WriteFile(cfgPath, raw, 0o600); writeErr == nil {
-				return nil
-			}
-		}
 	}
 	return os.WriteFile(cfgPath, []byte(defaultBlagoConfigJSON), 0o600)
 }
@@ -220,7 +211,7 @@ func (b *BlagoBridge) StartBlagoLogin(ctx context.Context, email, password strin
 
 	cmd := exec.Command(blagoBin, "login")
 	cmd.Dir = userDir
-	cmd.Env = append(os.Environ(), "NO_COLOR=1", "TERM=dumb")
+	cmd.Env = isolatedBlagoEnv(userDir)
 
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
@@ -522,8 +513,8 @@ func (b *BlagoBridge) SyncUserBlago(ctx context.Context, userID string) (int, er
 	if err != nil {
 		return 0, err
 	}
-	if !acc.IsIsolated() || acc.BlagoDir == "" {
-		return 0, b.SyncNow(ctx, true)
+	if acc.BlagoDir == "" || acc.SessionStatus != "active" {
+		return 0, fmt.Errorf("требуется вход в Благорост")
 	}
 	transport := b.getOrCreateUserTransport(acc.UserID, acc.BlagoDir)
 	if err := transport.Pull(ctx, ""); err != nil {

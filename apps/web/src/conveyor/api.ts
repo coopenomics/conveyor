@@ -508,14 +508,6 @@ export function submitMyBlagoLogin2FA(challengeId: string, code: string) {
   });
 }
 
-export function linkMyBlagoAccount(payload: {
-  blago_username: string;
-  blago_coopname?: string;
-  blago_env?: string;
-}) {
-  return postJson<UserBlagoStatus>("/api/v1/conveyor/me/blago/link", payload);
-}
-
 export function logoutMyBlagoAccount() {
   return postJson<UserBlagoStatus>("/api/v1/conveyor/me/blago/logout", {});
 }

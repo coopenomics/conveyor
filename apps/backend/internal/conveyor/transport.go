@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -94,9 +95,26 @@ func (t *CLITransport) enqueue(ctx context.Context, fn func(context.Context) err
 	}
 }
 
+func isolatedBlagoEnv(workDir string) []string {
+	base := os.Environ()
+	out := make([]string, 0, len(base)+3)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "HOME=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	if workDir != "" {
+		out = append(out, "HOME="+workDir)
+	}
+	out = append(out, "NO_COLOR=1", "TERM=dumb")
+	return out
+}
+
 func (t *CLITransport) runCLI(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, t.blagoBin, args...)
 	cmd.Dir = t.workDir
+	cmd.Env = isolatedBlagoEnv(t.workDir)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

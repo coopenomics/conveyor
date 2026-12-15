@@ -107,7 +107,6 @@ export function BlagoAccountBadge({
 
   const isExpired = account?.session_status === "expired";
   const isLinked = account?.linked === true;
-  const isIsolated = account?.isolated === true;
 
   return (
     <>
@@ -120,19 +119,19 @@ export function BlagoAccountBadge({
         className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
           isExpired
             ? "border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/20"
-            : isLinked && isIsolated
+            : isLinked
               ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
               : "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
         }`}
         title={
-          isLinked && isIsolated
-            ? `Изолированная сессия Благороста (@${account?.blago_username}). Доступно проектов: ${account?.projects_count ?? 0}.`
-            : "Войдите в Благорост по email и паролю для изолированной синхронизации по вашим правам"
+          isLinked
+            ? `Личная сессия Благороста (@${account?.blago_username}). Доступно проектов: ${account?.projects_count ?? 0}.`
+            : "Войдите в Благорост по email и паролю"
         }
       >
         {isExpired ? (
           <IconAlertTriangle className="h-3.5 w-3.5" />
-        ) : isLinked && isIsolated ? (
+        ) : isLinked ? (
           <IconShieldCheck className="h-3.5 w-3.5" />
         ) : (
           <IconUserCheck className="h-3.5 w-3.5" />
@@ -140,11 +139,9 @@ export function BlagoAccountBadge({
         <span>
           {isExpired
             ? "Благорост: истёк"
-            : isLinked && isIsolated
+            : isLinked
               ? `@${account.blago_username}`
-              : isLinked
-                ? `@${account.blago_username} (войти)`
-                : "Войти в Благорост"}
+              : "Войти в Благорост"}
         </span>
       </button>
 
@@ -172,20 +169,14 @@ export function BlagoAccountBadge({
               </button>
             </div>
 
-            {isLinked && isIsolated && !challengeId && (
+            {isLinked && !challengeId && (
               <div className="mb-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
                 <div>
-                  Активна изолированная сессия <strong>@{account?.blago_username}</strong> ({account?.blago_coopname || "voskhod"}).
+                  Активна личная сессия <strong>@{account?.blago_username}</strong> ({account?.blago_coopname || "voskhod"}).
                 </div>
                 <div className="mt-0.5 text-[11px] opacity-85">
                   Проектов по правам: {account?.projects_count ?? 0} · Компонентов: {account?.components_count ?? 0}
                 </div>
-              </div>
-            )}
-
-            {isLinked && !isIsolated && !challengeId && (
-              <div className="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-                Сейчас используется серверная сессия. Войдите по email и паролю, чтобы переключиться на личную изолированную синхронизацию по вашим правам.
               </div>
             )}
 

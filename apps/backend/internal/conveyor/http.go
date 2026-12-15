@@ -86,7 +86,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			c.JSON(http.StatusOK, gin.H{
 				"linked":         false,
 				"session_status": "unlinked",
-				"blago_username": bridge.blagoActiveUsername(),
+				"blago_username": "",
 			})
 			return
 		}
@@ -96,7 +96,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 				"user_id":        uid,
 				"linked":         false,
 				"session_status": "unlinked",
-				"blago_username": bridge.blagoActiveUsername(),
+				"blago_username": "",
 			})
 			return
 		}
@@ -156,33 +156,6 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		c.JSON(http.StatusOK, res)
 	})
 
-	g.POST("/me/blago/link", func(c *gin.Context) {
-		ctx := requestContextWithGinIdentity(c)
-		var body struct {
-			BlagoUsername string `json:"blago_username"`
-			BlagoCoopname string `json:"blago_coopname"`
-			BlagoEnv      string `json:"blago_env"`
-		}
-		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		acc, err := bridge.LinkCurrentUserBlago(ctx, body.BlagoUsername, body.BlagoCoopname, body.BlagoEnv)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{
-			"user_id":        acc.UserID,
-			"linked":         true,
-			"session_status": acc.SessionStatus,
-			"blago_username": acc.BlagoUsername,
-			"blago_coopname": acc.BlagoCoopname,
-			"blago_env":      acc.BlagoEnv,
-			"linked_at":      acc.LinkedAt,
-		})
-	})
-
 	g.POST("/me/blago/logout", func(c *gin.Context) {
 		ctx := requestContextWithGinIdentity(c)
 		_ = bridge.LogoutCurrentUserBlago(ctx)
@@ -211,19 +184,12 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 
 	g.POST("/sync", func(c *gin.Context) {
 		ctx := requestContextWithGinIdentity(c)
-		var body struct {
-			Pull bool `json:"pull"`
-		}
-		_ = c.ShouldBindJSON(&body)
-		if acc := bridge.CurrentUserBlagoAccount(ctx); acc != nil && acc.SessionStatus == "active" && acc.IsIsolated() {
-			if _, err := bridge.SyncUserBlago(ctx, acc.UserID); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "status": bridge.Status()})
-				return
-			}
-			c.JSON(http.StatusOK, bridge.Status())
+		acc := bridge.CurrentUserBlagoAccount(ctx)
+		if acc == nil || acc.SessionStatus != "active" || acc.BlagoDir == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "требуется вход в Благорост"})
 			return
 		}
-		if err := bridge.SyncNow(ctx, body.Pull); err != nil {
+		if _, err := bridge.SyncUserBlago(ctx, acc.UserID); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "status": bridge.Status()})
 			return
 		}

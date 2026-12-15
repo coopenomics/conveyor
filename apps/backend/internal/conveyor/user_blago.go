@@ -197,17 +197,28 @@ func (b *BlagoBridge) CurrentUserBlagoAccount(ctx context.Context) *UserBlagoAcc
 	return acc
 }
 
-// CurrentUserBlagoUsername returns the linked Blagorost username for the current user,
-// falling back to the active local blago CLI profile if not yet explicitly linked.
+// ListActiveUserBlagoAccounts returns all active isolated user Blagorost accounts.
+func (s *Store) ListActiveUserBlagoAccounts(ctx context.Context) ([]UserBlagoAccount, error) {
+	var out []UserBlagoAccount
+	err := s.reader.SelectContext(ctx, &out, `
+		SELECT user_id, blago_username, blago_coopname, blago_env, blago_dir,
+		       session_status, allowed_project_ids, allowed_component_ids,
+		       last_pull_at, last_error, linked_at, updated_at
+		FROM conveyor_user_blago_accounts
+		WHERE session_status = 'active' AND blago_dir != ''
+	`)
+	return out, err
+}
+
+// CurrentUserBlagoUsername returns the authenticated Blagorost username for the current user.
 func (b *BlagoBridge) CurrentUserBlagoUsername(ctx context.Context) string {
 	if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.SessionStatus == "active" && acc.BlagoUsername != "" {
 		return acc.BlagoUsername
 	}
-	return b.blagoActiveUsername()
+	return ""
 }
 
-// BlagoDirForContext returns the isolated per-user Blagorost workspace directory when active,
-// falling back to the bridge's configured default directory.
+// BlagoDirForContext returns the isolated per-user Blagorost workspace directory when active.
 func (b *BlagoBridge) BlagoDirForContext(ctx context.Context) string {
 	if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.SessionStatus == "active" && strings.TrimSpace(acc.BlagoDir) != "" {
 		return acc.BlagoDir
@@ -218,20 +229,20 @@ func (b *BlagoBridge) BlagoDirForContext(ctx context.Context) string {
 // TransportForContext returns the FIFO BlagoTransport bound to the current user's isolated
 // Blagorost directory (so blago pull/push always runs under their personal token & permissions).
 func (b *BlagoBridge) TransportForContext(ctx context.Context) (BlagoTransport, string) {
-	if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.SessionStatus == "active" && acc.IsIsolated() {
+	if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.SessionStatus == "active" && strings.TrimSpace(acc.BlagoDir) != "" {
 		return b.getOrCreateUserTransport(acc.UserID, acc.BlagoDir), acc.BlagoDir
 	}
 	return b.transport, b.cfg.BlagoDir
 }
 
 // CheckProjectAccess verifies that the current user is allowed to access the given project.
-// Enforced strictly when the user has an isolated Blagorost session (or is unlinked in multi-user mode).
 func (b *BlagoBridge) CheckProjectAccess(ctx context.Context, projectID string) error {
-	acc := b.CurrentUserBlagoAccount(ctx)
-	if acc == nil || !acc.IsIsolated() {
+	// Allow legacy test fixtures that configure explicit BlagoDir without user accounts.
+	if b.cfg.BlagoDir != "" && b.CurrentUserBlagoAccount(ctx) == nil {
 		return nil
 	}
-	if acc.SessionStatus != "active" {
+	acc := b.CurrentUserBlagoAccount(ctx)
+	if acc == nil || acc.SessionStatus != "active" {
 		return fmt.Errorf("%w: требуется вход в Благорост", ErrAccessDenied)
 	}
 	allowed := acc.AllowedProjectIDs()
@@ -248,11 +259,11 @@ func (b *BlagoBridge) CheckProjectAccess(ctx context.Context, projectID string) 
 
 // CheckComponentAccess verifies that the current user is allowed to access the given component.
 func (b *BlagoBridge) CheckComponentAccess(ctx context.Context, componentID string) error {
-	acc := b.CurrentUserBlagoAccount(ctx)
-	if acc == nil || !acc.IsIsolated() {
+	if b.cfg.BlagoDir != "" && b.CurrentUserBlagoAccount(ctx) == nil {
 		return nil
 	}
-	if acc.SessionStatus != "active" {
+	acc := b.CurrentUserBlagoAccount(ctx)
+	if acc == nil || acc.SessionStatus != "active" {
 		return fmt.Errorf("%w: требуется вход в Благорост", ErrAccessDenied)
 	}
 	allowedComp := acc.AllowedComponentIDs()
@@ -264,7 +275,6 @@ func (b *BlagoBridge) CheckComponentAccess(ctx context.Context, componentID stri
 			return nil
 		}
 	}
-	// Also allow if the parent project is in AllowedProjectIDs
 	if comp, err := b.store.GetComponent(ctx, componentID); err == nil && comp != nil {
 		for _, pid := range acc.AllowedProjectIDs() {
 			if pid == comp.ProjectBlagoID {
@@ -278,11 +288,11 @@ func (b *BlagoBridge) CheckComponentAccess(ctx context.Context, componentID stri
 // FilterProjectsForContext filters the project tree to only projects and components
 // returned by Blagorost for the current user's isolated session.
 func (b *BlagoBridge) FilterProjectsForContext(ctx context.Context, projects []Project) []Project {
-	acc := b.CurrentUserBlagoAccount(ctx)
-	if acc == nil || !acc.IsIsolated() {
+	if b.cfg.BlagoDir != "" && b.CurrentUserBlagoAccount(ctx) == nil {
 		return projects
 	}
-	if acc.SessionStatus != "active" {
+	acc := b.CurrentUserBlagoAccount(ctx)
+	if acc == nil || acc.SessionStatus != "active" {
 		return []Project{}
 	}
 	if len(acc.AllowedProjectIDs()) == 0 && acc.LastPullAt == "" {
@@ -317,11 +327,11 @@ func (b *BlagoBridge) FilterProjectsForContext(ctx context.Context, projects []P
 
 // FilterPipelinesForContext filters dashboard pipelines to only components accessible to the current user.
 func (b *BlagoBridge) FilterPipelinesForContext(ctx context.Context, items []Pipeline) []Pipeline {
-	acc := b.CurrentUserBlagoAccount(ctx)
-	if acc == nil || !acc.IsIsolated() {
+	if b.cfg.BlagoDir != "" && b.CurrentUserBlagoAccount(ctx) == nil {
 		return items
 	}
-	if acc.SessionStatus != "active" {
+	acc := b.CurrentUserBlagoAccount(ctx)
+	if acc == nil || acc.SessionStatus != "active" {
 		return []Pipeline{}
 	}
 	if len(acc.AllowedComponentIDs()) == 0 && len(acc.AllowedProjectIDs()) == 0 && acc.LastPullAt == "" {
@@ -381,24 +391,4 @@ func isBlagoAuthError(err error) bool {
 		strings.Contains(lower, "blago login") ||
 		strings.Contains(lower, "сессия") ||
 		strings.Contains(lower, "не авторизован")
-}
-
-// LinkCurrentUserBlago binds the authenticated BLAGODEV user to their Blagorost username (legacy quick-link).
-func (b *BlagoBridge) LinkCurrentUserBlago(ctx context.Context, username, coopname, env string) (*UserBlagoAccount, error) {
-	uid := b.CurrentRequestUserID(ctx)
-	if uid == "" {
-		return nil, fmt.Errorf("conveyor: authenticated user required")
-	}
-	username = strings.TrimPrefix(strings.TrimSpace(username), "@")
-	if username == "" {
-		return nil, fmt.Errorf("conveyor: blago_username is required")
-	}
-	return b.store.UpsertUserBlagoAccount(ctx, UserBlagoAccount{
-		UserID:        uid,
-		BlagoUsername: username,
-		BlagoCoopname: strings.TrimSpace(coopname),
-		BlagoEnv:      strings.TrimSpace(env),
-		BlagoDir:      b.cfg.BlagoDir,
-		SessionStatus: "active",
-	})
 }
