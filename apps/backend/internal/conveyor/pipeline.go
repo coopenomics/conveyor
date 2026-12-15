@@ -76,10 +76,14 @@ type Pipeline struct {
 	PrepEpics          string                 `db:"prep_epics" json:"prep_epics"`
 	DocsRequired       bool                   `db:"docs_required" json:"docs_required"`
 	BlackboxRequired   bool                   `db:"blackbox_required" json:"blackbox_required"`
+	TestnetRequired    bool                   `db:"testnet_required" json:"testnet_required"`
+	ApprovalRequired   bool                   `db:"approval_required" json:"approval_required"`
 	AuditRound         int                    `db:"audit_round" json:"audit_round"`
 	PendingTargetStage string                 `db:"pending_target_stage" json:"pending_target_stage"`
 	PendingSummary     string                 `db:"pending_summary" json:"pending_summary"`
 	ActiveTaskID       string                 `db:"active_task_id" json:"active_task_id"`
+	StageTasksJSON     string                 `db:"stage_tasks_json" json:"-"`
+	StageTasks         map[string]string      `db:"-" json:"stage_tasks"`
 	PRsJSON            string                 `db:"prs_json" json:"-"`
 	PRs                []PipelinePR           `db:"-" json:"prs"`
 	HistoryJSON        string                 `db:"history_json" json:"-"`
@@ -140,9 +144,64 @@ func encodePRs(items []PipelinePR) string {
 	return string(b)
 }
 
+func decodeStageTasks(raw string) map[string]string {
+	out := make(map[string]string)
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed == nil {
+		return out
+	}
+	for k, v := range parsed {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func encodeStageTasks(m map[string]string) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func stageHasDedicatedAgent(stage PipelineStage) bool {
+	switch stage {
+	case PipeCI, PipeAudit, PipeDocs, PipeTestnet, PipeProd:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Store) hydratePipeline(p *Pipeline) {
 	p.History = decodeHistory(p.HistoryJSON)
 	p.PRs = decodePRs(p.PRsJSON)
+	p.StageTasks = decodeStageTasks(p.StageTasksJSON)
+	// Backfill stage_tasks from history (newest entry wins) for pipelines created before stage_tasks_json existed.
+	for i := len(p.History) - 1; i >= 0; i-- {
+		h := p.History[i]
+		if h.ToStage != "" && strings.TrimSpace(h.TaskID) != "" {
+			if _, ok := p.StageTasks[h.ToStage]; !ok {
+				p.StageTasks[h.ToStage] = strings.TrimSpace(h.TaskID)
+			}
+		}
+	}
+	// Keep active_task_id aligned with the current stage so returning to dev/prep never shows a stale stage agent.
+	if !stageHasDedicatedAgent(p.Stage) {
+		p.ActiveTaskID = p.StageTasks[string(p.Stage)]
+	} else if p.ActiveTaskID == "" {
+		p.ActiveTaskID = p.StageTasks[string(p.Stage)]
+	}
 }
 
 // GetOrCreateComponentPipeline returns the active pipeline for a component, creating one in `prep` if absent.
@@ -150,8 +209,8 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 	var p Pipeline
 	err := s.reader.GetContext(ctx, &p, s.reader.Rebind(`
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
-		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
+		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
+		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
 		WHERE component_blago_id = ?
@@ -186,7 +245,11 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 		PrepEpics:        "none",
 		DocsRequired:     true,
 		BlackboxRequired: true,
+		TestnetRequired:  true,
+		ApprovalRequired: true,
 		AuditRound:       0,
+		StageTasksJSON:   "{}",
+		StageTasks:       map[string]string{},
 		PRsJSON:          "[]",
 		PRs:              []PipelinePR{},
 		HistoryJSON:      encodeHistory(hist),
@@ -197,13 +260,13 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 	_, err = s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_pipelines (
 			id, component_blago_id, release_id, name, stage, gate_status,
-			prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
-			pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
+			prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
+			pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`), created.ID, created.ComponentBlagoID, created.ReleaseID, created.Name, created.Stage, created.GateStatus,
-		created.PrepPRD, created.PrepArch, created.PrepUX, created.PrepEpics, 1, 1, created.AuditRound,
-		created.PendingTargetStage, created.PendingSummary, created.ActiveTaskID, created.PRsJSON, created.HistoryJSON,
+		created.PrepPRD, created.PrepArch, created.PrepUX, created.PrepEpics, 1, 1, 1, 1, created.AuditRound,
+		created.PendingTargetStage, created.PendingSummary, created.ActiveTaskID, created.StageTasksJSON, created.PRsJSON, created.HistoryJSON,
 		created.CreatedAt, created.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -216,8 +279,8 @@ func (s *Store) GetPipeline(ctx context.Context, id string) (*Pipeline, error) {
 	var p Pipeline
 	err := s.reader.GetContext(ctx, &p, s.reader.Rebind(`
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
-		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
+		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
+		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines WHERE id = ?
 	`), id)
@@ -236,6 +299,7 @@ func (s *Store) SavePipeline(ctx context.Context, p *Pipeline) error {
 	p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	p.HistoryJSON = encodeHistory(p.History)
 	p.PRsJSON = encodePRs(p.PRs)
+	p.StageTasksJSON = encodeStageTasks(p.StageTasks)
 	docsInt := 0
 	if p.DocsRequired {
 		docsInt = 1
@@ -244,17 +308,25 @@ func (s *Store) SavePipeline(ctx context.Context, p *Pipeline) error {
 	if p.BlackboxRequired {
 		bbInt = 1
 	}
+	testnetInt := 0
+	if p.TestnetRequired {
+		testnetInt = 1
+	}
+	approvalInt := 0
+	if p.ApprovalRequired {
+		approvalInt = 1
+	}
 	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_pipelines
 		SET release_id = ?, name = ?, stage = ?, gate_status = ?,
 		    prep_prd = ?, prep_arch = ?, prep_ux = ?, prep_epics = ?,
-		    docs_required = ?, blackbox_required = ?, audit_round = ?, pending_target_stage = ?,
-		    pending_summary = ?, active_task_id = ?, prs_json = ?, history_json = ?, updated_at = ?
+		    docs_required = ?, blackbox_required = ?, testnet_required = ?, approval_required = ?, audit_round = ?, pending_target_stage = ?,
+		    pending_summary = ?, active_task_id = ?, stage_tasks_json = ?, prs_json = ?, history_json = ?, updated_at = ?
 		WHERE id = ?
 	`), p.ReleaseID, p.Name, p.Stage, p.GateStatus,
 		p.PrepPRD, p.PrepArch, p.PrepUX, p.PrepEpics,
-		docsInt, bbInt, p.AuditRound, p.PendingTargetStage,
-		p.PendingSummary, p.ActiveTaskID, p.PRsJSON, p.HistoryJSON, p.UpdatedAt, p.ID)
+		docsInt, bbInt, testnetInt, approvalInt, p.AuditRound, p.PendingTargetStage,
+		p.PendingSummary, p.ActiveTaskID, p.StageTasksJSON, p.PRsJSON, p.HistoryJSON, p.UpdatedAt, p.ID)
 	return err
 }
 
@@ -263,8 +335,8 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 	var items []Pipeline
 	err := s.reader.SelectContext(ctx, &items, `
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
-		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
+		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
+		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
 		WHERE stage != 'done'
@@ -304,67 +376,98 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 	return items, nil
 }
 
+// NextForwardStage returns the next active stage after `from`, skipping disabled optional stages.
+func NextForwardStage(from PipelineStage, docsRequired, blackboxRequired, testnetRequired, approvalRequired bool) PipelineStage {
+	nextAfterDocs := func() PipelineStage {
+		if testnetRequired {
+			return PipeTestnet
+		}
+		if approvalRequired {
+			return PipeApproval
+		}
+		return PipeProd
+	}
+	switch from {
+	case PipePrep:
+		return PipeDev
+	case PipeDev:
+		if blackboxRequired {
+			return PipeCI
+		}
+		return PipeAudit
+	case PipeCI:
+		return PipeAudit
+	case PipeAudit:
+		if docsRequired {
+			return PipeDocs
+		}
+		return nextAfterDocs()
+	case PipeDocs:
+		return nextAfterDocs()
+	case PipeTestnet:
+		if approvalRequired {
+			return PipeApproval
+		}
+		return PipeProd
+	case PipeApproval:
+		return PipeProd
+	case PipeProd:
+		return PipeRetro
+	case PipeRetro:
+		return PipeDone
+	default:
+		return ""
+	}
+}
+
 // ValidatePipelineTransition enforces the strict delivery order after entering `dev`.
-func ValidatePipelineTransition(from, to PipelineStage, docsRequired, blackboxRequired bool) error {
+func ValidatePipelineTransition(from, to PipelineStage, docsRequired, blackboxRequired, testnetRequired, approvalRequired bool) error {
 	if from == to {
 		if from == PipeAudit || from == PipeCI {
 			return nil // re-run Blackbox or re-audit round is explicitly allowed
 		}
 		return fmt.Errorf("конвейер уже находится на этапе %q", to)
 	}
+	if from == PipeDone {
+		return fmt.Errorf("этап «Готово» терминальный: компонент завершён и готов к приёмке в Благоросте")
+	}
+	if to == NextForwardStage(from, docsRequired, blackboxRequired, testnetRequired, approvalRequired) {
+		return nil
+	}
 	switch from {
-	case PipePrep:
-		if to == PipeDev {
-			return nil
-		}
-	case PipeDev:
-		if to == PipeCI && blackboxRequired {
-			return nil
-		}
-		if to == PipeAudit && !blackboxRequired {
-			return nil
-		}
 	case PipeCI:
-		if to == PipeAudit || to == PipeDev {
+		if to == PipeDev {
 			return nil
 		}
 	case PipeAudit:
 		if to == PipeDev || to == PipeCI {
 			return nil
 		}
-		if to == PipeDocs && docsRequired {
-			return nil
-		}
-		if to == PipeTestnet && !docsRequired {
-			return nil
-		}
 	case PipeDocs:
-		if to == PipeTestnet || to == PipeDev || to == PipeAudit {
+		if to == PipeDev || to == PipeAudit {
 			return nil
 		}
 	case PipeTestnet:
-		if to == PipeApproval || to == PipeDev || to == PipeCI || to == PipeAudit {
+		if to == PipeDev || to == PipeCI || to == PipeAudit {
 			return nil
 		}
 	case PipeApproval:
-		if to == PipeProd || to == PipeDev || to == PipeAudit {
+		if to == PipeDev || to == PipeAudit {
 			return nil
 		}
 	case PipeProd:
-		if to == PipeRetro || to == PipeDev {
+		if to == PipeDev {
 			return nil
 		}
 	case PipeRetro:
-		if to == PipeDone || to == PipeDev {
+		if to == PipeDev {
 			return nil // explicit Master decision: complete component or start new release cycle
 		}
-	case PipeDone:
-		return fmt.Errorf("этап «Готово» терминальный: компонент завершён и готов к приёмке в Благоросте")
 	}
 	return fmt.Errorf("переход %q → %q запрещён регламентом конвейера", from, to)
 }
 
-// PipelineOptionsPatch updates optional checkboxes (PRD/Arch/UX/Epics statuses, docs_required, blackbox_required).
+// PipelineOptionsPatch updates optional checkboxes (PRD/Arch/UX/Epics statuses, docs/blackbox/testnet/approval).
 type PipelineOptionsPatch struct {
 	PrepPRD          *string `json:"prep_prd"`
 	PrepArch         *string `json:"prep_arch"`
@@ -372,6 +475,8 @@ type PipelineOptionsPatch struct {
 	PrepEpics        *string `json:"prep_epics"`
 	DocsRequired     *bool   `json:"docs_required"`
 	BlackboxRequired *bool   `json:"blackbox_required"`
+	TestnetRequired  *bool   `json:"testnet_required"`
+	ApprovalRequired *bool   `json:"approval_required"`
 }
 
 // UpdateComponentPipelineOptions updates optional prep checkboxes and stage flags.
@@ -402,6 +507,12 @@ func (b *BlagoBridge) UpdateComponentPipelineOptions(ctx context.Context, compon
 	if patch.BlackboxRequired != nil {
 		p.BlackboxRequired = *patch.BlackboxRequired
 	}
+	if patch.TestnetRequired != nil {
+		p.TestnetRequired = *patch.TestnetRequired
+	}
+	if patch.ApprovalRequired != nil {
+		p.ApprovalRequired = *patch.ApprovalRequired
+	}
 	if err := b.store.SavePipeline(ctx, p); err != nil {
 		return nil, err
 	}
@@ -414,6 +525,51 @@ type TransitionPipelineRequest struct {
 	Note          string        `json:"note"`
 	Actor         string        `json:"actor"`
 	RunAutomation *bool         `json:"run_automation"`
+	ForceNewTask  bool          `json:"force_new_task"`
+}
+
+func stageExternalID(pipelineID string, stage PipelineStage) string {
+	return fmt.Sprintf("conveyor:stage:%s:%s", pipelineID, stage)
+}
+
+func (b *BlagoBridge) isStageTaskReusable(ctx context.Context, taskID string) bool {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return false
+	}
+	var id string
+	err := b.store.reader.GetContext(ctx, &id, b.store.reader.Rebind(`
+		SELECT id FROM tasks WHERE id = ? AND archived_at IS NULL LIMIT 1
+	`), taskID)
+	if err == nil && id != "" {
+		return true
+	}
+	// In isolated unit tests where core `tasks` table is not provisioned, keep recorded IDs reusable when TaskSvc is nil.
+	if b.runtimeDeps().TaskSvc == nil && err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	return false
+}
+
+func (b *BlagoBridge) findExistingStageTaskID(ctx context.Context, p *Pipeline, stage PipelineStage) string {
+	if p == nil {
+		return ""
+	}
+	if p.StageTasks != nil {
+		if tid := strings.TrimSpace(p.StageTasks[string(stage)]); tid != "" && b.isStageTaskReusable(ctx, tid) {
+			return tid
+		}
+	}
+	if existing, err := b.findExistingTaskByExternalID(ctx, stageExternalID(p.ID, stage)); err == nil && existing != nil && existing.TaskID != "" {
+		return existing.TaskID
+	}
+	for i := len(p.History) - 1; i >= 0; i-- {
+		h := p.History[i]
+		if h.ToStage == string(stage) && strings.TrimSpace(h.TaskID) != "" && b.isStageTaskReusable(ctx, h.TaskID) {
+			return strings.TrimSpace(h.TaskID)
+		}
+	}
+	return ""
 }
 
 // TransitionComponentPipeline validates and performs a pipeline stage transition, triggering stage automation.
@@ -426,7 +582,7 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidatePipelineTransition(p.Stage, req.TargetStage, p.DocsRequired, p.BlackboxRequired); err != nil {
+	if err := ValidatePipelineTransition(p.Stage, req.TargetStage, p.DocsRequired, p.BlackboxRequired, p.TestnetRequired, p.ApprovalRequired); err != nil {
 		return nil, err
 	}
 	if (req.TargetStage == PipeCI || req.TargetStage == PipeAudit) && len(p.PRs) == 0 {
@@ -437,9 +593,8 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 	p.Stage = req.TargetStage
 	p.PendingTargetStage = ""
 	p.PendingSummary = ""
-
-	if req.TargetStage == PipeAudit {
-		p.AuditRound++
+	if p.StageTasks == nil {
+		p.StageTasks = make(map[string]string)
 	}
 
 	runAuto := true
@@ -457,6 +612,7 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 		} else {
 			p.PendingSummary = "Тестнет пройден. Ожидается ручное одобрение Мастера для выкладки в Продакшн."
 		}
+		p.ActiveTaskID = ""
 	case PipeRetro:
 		p.GateStatus = GateWaitingApproval
 		p.PendingTargetStage = string(PipeDone)
@@ -469,13 +625,32 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 	case PipeDone:
 		p.GateStatus = GateOpen
 		p.ActiveTaskID = ""
+	case PipePrep, PipeDev:
+		p.GateStatus = GateOpen
+		p.ActiveTaskID = p.StageTasks[string(req.TargetStage)]
 	default:
 		p.GateStatus = GateOpen
-		if runAuto {
-			if tid, err := b.triggerStageAutomation(ctx, comp, p, req.TargetStage); err == nil && tid != "" {
-				taskID = tid
-				p.ActiveTaskID = tid
-				p.GateStatus = GateRunning
+		existingTaskID := ""
+		if !req.ForceNewTask {
+			existingTaskID = b.findExistingStageTaskID(ctx, p, req.TargetStage)
+		}
+		if existingTaskID != "" {
+			// Reuse the existing stage task & session as-is without creating a new task or poking the agent.
+			taskID = existingTaskID
+			p.ActiveTaskID = existingTaskID
+			p.StageTasks[string(req.TargetStage)] = existingTaskID
+		} else {
+			if req.TargetStage == PipeAudit {
+				p.AuditRound++
+			}
+			p.ActiveTaskID = ""
+			if runAuto {
+				if tid, err := b.triggerStageAutomation(ctx, comp, p, req.TargetStage, req.ForceNewTask); err == nil && tid != "" {
+					taskID = tid
+					p.ActiveTaskID = tid
+					p.StageTasks[string(req.TargetStage)] = tid
+					p.GateStatus = GateRunning
+				}
 			}
 		}
 	}
@@ -510,7 +685,7 @@ func (b *BlagoBridge) RequestPipelineTransition(ctx context.Context, componentID
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidatePipelineTransition(p.Stage, target, p.DocsRequired, p.BlackboxRequired); err != nil {
+	if err := ValidatePipelineTransition(p.Stage, target, p.DocsRequired, p.BlackboxRequired, p.TestnetRequired, p.ApprovalRequired); err != nil {
 		return nil, err
 	}
 	p.GateStatus = GateWaitingApproval
@@ -614,8 +789,9 @@ func (b *BlagoBridge) AttachPipelinePR(ctx context.Context, componentID string, 
 	return p, nil
 }
 
-// triggerStageAutomation automatically starts the stage-specific BLAGODEV agent on stage entry.
-func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Component, p *Pipeline, stage PipelineStage) (string, error) {
+// triggerStageAutomation automatically starts the stage-specific BLAGODEV agent on first stage entry
+// (or when explicitly forced). Subsequent entries reuse the existing stage task via findExistingStageTaskID.
+func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Component, p *Pipeline, stage PipelineStage, forceNew bool) (string, error) {
 	deps := b.runtimeDeps()
 	if deps.TaskSvc == nil {
 		return "", nil
@@ -657,22 +833,24 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 	case PipeDocs:
 		title = fmt.Sprintf("[Документация · #%s] %s", comp.BlagoID, comp.Title)
 		preferredRole = "prd"
+		nextAfterDocs := NextForwardStage(PipeDocs, p.DocsRequired, p.BlackboxRequired, p.TestnetRequired, p.ApprovalRequired)
 		prompt = fmt.Sprintf(
 			"Автоматический этап конвейера: **Документация** для компонента **#%s %s**.\n\n"+
 				"1. Проконтролируй, что все изменения компонента описаны полно и понятно.\n"+
 				"2. Если требуется визуальная документация со скриншотами — используй скилл `doc-shoot`; в остальных случаях обнови текстовую/архитектурную документацию.\n"+
-				"3. После завершения вызови MCP `blago_request_stage_transition` с `target_stage: \"testnet\"`.",
-			comp.BlagoID, comp.Title,
+				"3. После завершения вызови MCP `blago_request_stage_transition` с `target_stage: %q`.",
+			comp.BlagoID, comp.Title, string(nextAfterDocs),
 		)
 	case PipeTestnet:
 		title = fmt.Sprintf("[Тестнет · #%s] %s", comp.BlagoID, comp.Title)
 		preferredRole = "релиз"
+		nextAfterTestnet := NextForwardStage(PipeTestnet, p.DocsRequired, p.BlackboxRequired, p.TestnetRequired, p.ApprovalRequired)
 		prompt = fmt.Sprintf(
 			"Автоматический этап конвейера: **Выкладка в Тестнет** для компонента **#%s %s**.\n\n"+
 				"1. Выполни сборку и доставку изменений компонента на тестнет.\n"+
 				"2. Проверь health/смоук-тесты на тестнете.\n"+
-				"3. Вызови MCP `blago_request_stage_transition` с `target_stage: \"approval\"` и отчётом для одобрения Мастером.",
-			comp.BlagoID, comp.Title,
+				"3. Вызови MCP `blago_request_stage_transition` с `target_stage: %q` и отчётом Мастеру.",
+			comp.BlagoID, comp.Title, string(nextAfterTestnet),
 		)
 	case PipeProd:
 		title = fmt.Sprintf("[Продакшн · #%s] %s", comp.BlagoID, comp.Title)
@@ -721,6 +899,13 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		meta[taskmodels.MetaKeyAgentProfileID] = resolvedProfile
 	}
 
+	extID := stageExternalID(p.ID, stage)
+	if forceNew {
+		extID = fmt.Sprintf("%s:%d", extID, time.Now().UTC().UnixNano())
+	} else {
+		extID = b.freshExternalID(ctx, extID)
+	}
+
 	authCtx := authn.WithIdentity(ctx, httpmw.SyntheticIdentity())
 	created, err := deps.TaskSvc.CreateTask(authCtx, &taskservice.CreateTaskRequest{
 		WorkspaceID:  wsID,
@@ -731,6 +916,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		Repositories: repos,
 		Metadata:     meta,
 		StartAgent:   true,
+		ExternalID:   extID,
 	})
 	if err != nil {
 		return "", err

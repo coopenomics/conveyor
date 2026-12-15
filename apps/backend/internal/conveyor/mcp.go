@@ -430,6 +430,7 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 			mcp.WithString("workflow_id", mcp.Description("Optional BLAGODEV workflow ID.")),
 			mcp.WithString("agent_profile_id", mcp.Description("Optional BLAGODEV agent profile ID.")),
 			mcp.WithString("release_id", mcp.Description("Optional Release ID to link this task to.")),
+			mcp.WithBoolean("auto_review", mcp.Description("Use the BMAD Epic workflow with automated Auto-Review step on Review transition (recommended for PRD epics).")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			issueID, err := req.RequireString("issue_id")
@@ -440,11 +441,13 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 			if r := strings.TrimSpace(req.GetString("repository_id", "")); r != "" {
 				repoIDs = []string{r}
 			}
+			autoReview := req.GetBool("auto_review", false)
 			res, err := bridge.LaunchIssue(ctx, issueID, LaunchIssueRequest{
 				RepositoryIDs:  repoIDs,
 				WorkflowID:     strings.TrimSpace(req.GetString("workflow_id", "")),
 				AgentProfileID: strings.TrimSpace(req.GetString("agent_profile_id", "")),
 				ReleaseID:      strings.TrimSpace(req.GetString("release_id", "")),
+				AutoReview:     &autoReview,
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -456,7 +459,7 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 	// 12. blago_get_pipeline_state
 	mcpSrv.AddTool(
 		mcp.NewTool("blago_get_pipeline_state",
-			mcp.WithDescription("Get the current delivery pipeline state machine for a component: current strict stage (prep, dev, audit, docs, testnet, approval, prod, done), optional prep checkboxes, docs_required, audit_round, gate_status, and history."),
+			mcp.WithDescription("Get the current delivery pipeline state machine for a component: current strict stage (prep, dev, ci, audit, docs, testnet, approval, prod, retro, done), optional prep checkboxes, stage toggles (blackbox_required, docs_required, testnet_required, approval_required), stage_tasks, audit_round, gate_status, and history."),
 			mcp.WithString("component_id", mcp.Required(), mcp.Description("Blagorost component ID.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

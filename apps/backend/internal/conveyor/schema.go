@@ -106,10 +106,14 @@ CREATE TABLE IF NOT EXISTS conveyor_pipelines (
 	prep_ux TEXT NOT NULL DEFAULT 'none',
 	prep_epics TEXT NOT NULL DEFAULT 'none',
 	docs_required INTEGER NOT NULL DEFAULT 1,
+	blackbox_required INTEGER NOT NULL DEFAULT 1,
+	testnet_required INTEGER NOT NULL DEFAULT 1,
+	approval_required INTEGER NOT NULL DEFAULT 1,
 	audit_round INTEGER NOT NULL DEFAULT 0,
 	pending_target_stage TEXT NOT NULL DEFAULT '',
 	pending_summary TEXT NOT NULL DEFAULT '',
 	active_task_id TEXT NOT NULL DEFAULT '',
+	stage_tasks_json TEXT NOT NULL DEFAULT '{}',
 	prs_json TEXT NOT NULL DEFAULT '[]',
 	history_json TEXT NOT NULL DEFAULT '[]',
 	created_at TEXT NOT NULL,
@@ -145,7 +149,10 @@ func InitSchema(db *sqlx.DB) error {
 	}
 	// Additive column migrations for existing databases (ignore duplicate column errors).
 	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN prs_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN stage_tasks_json TEXT NOT NULL DEFAULT '{}'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN blackbox_required INTEGER NOT NULL DEFAULT 1`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN testnet_required INTEGER NOT NULL DEFAULT 1`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN approval_required INTEGER NOT NULL DEFAULT 1`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN allowed_project_ids TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN allowed_component_ids TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN last_pull_at TEXT NOT NULL DEFAULT ''`)

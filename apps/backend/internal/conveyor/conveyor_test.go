@@ -336,3 +336,196 @@ func TestExtractSearchSnippetUTF8(t *testing.T) {
 	require.True(t, utf8.ValidString(snippet))
 	require.Contains(t, snippet, "КлючевойМаркер")
 }
+
+func TestPipelineReusesExistingStageTaskAndClearsDevActiveTask(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	store, err := NewStore(db, db)
+	require.NoError(t, err)
+
+	root := writeTestBlagoTree(t)
+	bridge := NewBridge(Config{BlagoDir: root, DisableWatcher: true}, store, &fakeTransport{}, nil)
+	require.NoError(t, bridge.ScanAndSync(ctx))
+
+	comp, err := store.GetComponent(ctx, "79")
+	require.NoError(t, err)
+
+	p, err := store.GetOrCreateComponentPipeline(ctx, comp)
+	require.NoError(t, err)
+	p.Stage = PipeDev
+	p.BlackboxRequired = false
+	p.AuditRound = 2
+	// Simulate legacy pipeline state before stage_tasks_json existed:
+	// stale active_task_id on dev + multiple historical audit tasks.
+	p.ActiveTaskID = "stale-ci-task"
+	p.StageTasks = map[string]string{}
+	p.History = []PipelineHistoryEntry{
+		{Timestamp: "2026-12-15T14:20:09Z", Actor: "master", Action: "transition", FromStage: "dev", ToStage: "audit", TaskID: "audit-task-old"},
+		{Timestamp: "2026-12-15T16:48:30Z", Actor: "master", Action: "transition", FromStage: "dev", ToStage: "audit", TaskID: "audit-task-latest"},
+	}
+	p.PRs = []PipelinePR{{URL: "https://github.com/coopenomics/conveyor/pull/1", Kind: "release"}}
+	require.NoError(t, store.SavePipeline(ctx, p))
+
+	// Hydrating on dev must backfill latest stage task and NOT expose stale active_task_id.
+	reloaded, err := store.GetOrCreateComponentPipeline(ctx, comp)
+	require.NoError(t, err)
+	require.Equal(t, "", reloaded.ActiveTaskID)
+	require.Equal(t, "audit-task-latest", reloaded.StageTasks["audit"])
+
+	// Transitioning dev -> audit must reuse audit-task-latest without incrementing AuditRound or creating a new task.
+	afterAudit, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
+		TargetStage: PipeAudit,
+		Note:        "Открыть аудит",
+	})
+	require.NoError(t, err)
+	require.Equal(t, PipeAudit, afterAudit.Stage)
+	require.Equal(t, "audit-task-latest", afterAudit.ActiveTaskID)
+	require.Equal(t, "audit-task-latest", afterAudit.StageTasks["audit"])
+	require.Equal(t, 2, afterAudit.AuditRound)
+	require.Equal(t, GateOpen, afterAudit.GateStatus)
+
+	// Returning audit -> dev must clear ActiveTaskID while preserving StageTasks["audit"].
+	afterDev, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
+		TargetStage: PipeDev,
+		Note:        "Возврат в Дев",
+	})
+	require.NoError(t, err)
+	require.Equal(t, PipeDev, afterDev.Stage)
+	require.Equal(t, "", afterDev.ActiveTaskID)
+	require.Equal(t, "audit-task-latest", afterDev.StageTasks["audit"])
+
+	// Re-entering audit again still reuses audit-task-latest.
+	afterAudit2, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
+		TargetStage: PipeAudit,
+		Note:        "Повторный вход в аудит",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "audit-task-latest", afterAudit2.ActiveTaskID)
+	require.Equal(t, 2, afterAudit2.AuditRound)
+
+	// Explicit ForceNewTask increments AuditRound instead of reusing.
+	afterForced, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
+		TargetStage:  PipeAudit,
+		ForceNewTask: true,
+		Note:         "Новый раунд аудита",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 3, afterForced.AuditRound)
+}
+
+func TestPipelineOptionalTestnetAndApprovalStages(t *testing.T) {
+	// Default: all optional stages enabled -> audit -> docs -> testnet -> approval -> prod
+	require.Equal(t, PipeDocs, NextForwardStage(PipeAudit, true, true, true, true))
+	require.Equal(t, PipeTestnet, NextForwardStage(PipeDocs, true, true, true, true))
+	require.Equal(t, PipeApproval, NextForwardStage(PipeTestnet, true, true, true, true))
+	require.Error(t, ValidatePipelineTransition(PipeAudit, PipeProd, true, true, true, true))
+
+	// Docs + Testnet + Approval disabled -> audit goes straight to prod
+	require.Equal(t, PipeProd, NextForwardStage(PipeAudit, false, false, false, false))
+	require.NoError(t, ValidatePipelineTransition(PipeAudit, PipeProd, false, false, false, false))
+
+	// Docs + Testnet disabled, Approval enabled -> audit -> approval -> prod
+	require.Equal(t, PipeApproval, NextForwardStage(PipeAudit, false, false, false, true))
+	require.NoError(t, ValidatePipelineTransition(PipeAudit, PipeApproval, false, false, false, true))
+	require.Error(t, ValidatePipelineTransition(PipeAudit, PipeProd, false, false, false, true))
+
+	// Docs enabled, Testnet disabled, Approval disabled -> docs -> prod
+	require.Equal(t, PipeProd, NextForwardStage(PipeDocs, true, false, false, false))
+	require.NoError(t, ValidatePipelineTransition(PipeDocs, PipeProd, true, false, false, false))
+
+	// Testnet enabled, Approval disabled -> testnet -> prod
+	require.Equal(t, PipeProd, NextForwardStage(PipeTestnet, false, false, true, false))
+	require.NoError(t, ValidatePipelineTransition(PipeTestnet, PipeProd, false, false, true, false))
+
+	// End-to-end persistence of options patch
+	ctx := context.Background()
+	db := newTestDB(t)
+	store, err := NewStore(db, db)
+	require.NoError(t, err)
+	root := writeTestBlagoTree(t)
+	bridge := NewBridge(Config{BlagoDir: root, DisableWatcher: true}, store, &fakeTransport{}, nil)
+	require.NoError(t, bridge.ScanAndSync(ctx))
+
+	f := false
+	updated, err := bridge.UpdateComponentPipelineOptions(ctx, "79", PipelineOptionsPatch{
+		DocsRequired:     &f,
+		BlackboxRequired: &f,
+		TestnetRequired:  &f,
+		ApprovalRequired: &f,
+	})
+	require.NoError(t, err)
+	require.False(t, updated.DocsRequired)
+	require.False(t, updated.BlackboxRequired)
+	require.False(t, updated.TestnetRequired)
+	require.False(t, updated.ApprovalRequired)
+}
+
+func TestEnsureEpicReviewWorkflowAndProfileHealing(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	store, err := NewStore(db, db)
+	require.NoError(t, err)
+
+	// Provision minimal core tables used by EnsureEpicReviewWorkflow.
+	_, err = db.Exec(`
+		CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT, created_at TIMESTAMP);
+		CREATE TABLE repositories (id TEXT PRIMARY KEY, workspace_id TEXT, name TEXT, local_path TEXT, default_branch TEXT, deleted_at TIMESTAMP);
+		CREATE TABLE workflows (id TEXT PRIMARY KEY, workspace_id TEXT, name TEXT, description TEXT, prompt TEXT, hidden INTEGER DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP);
+		CREATE TABLE workflow_steps (
+			id TEXT PRIMARY KEY, workflow_id TEXT, name TEXT, position INTEGER, color TEXT, prompt TEXT, events TEXT,
+			allow_manual_move INTEGER, is_start_step INTEGER, show_in_command_panel INTEGER,
+			agent_profile_id TEXT, profile_session_start_policy TEXT, profile_session_end_policy TEXT,
+			stage_type TEXT, auto_advance_requires_signal INTEGER, cancel_triggers_turn_complete INTEGER,
+			complete_task_on_enter INTEGER, created_at TIMESTAMP, updated_at TIMESTAMP
+		);
+		CREATE TABLE agent_profiles (id TEXT PRIMARY KEY, agent_id TEXT, name TEXT, model TEXT, enabled INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, deleted_at TIMESTAMP);
+		INSERT INTO workspaces (id, name, created_at) VALUES ('ws-1', 'ВОСХОД', CURRENT_TIMESTAMP);
+		INSERT INTO agent_profiles (id, agent_id, name, model, enabled, sort_order) VALUES
+			('prof-dev', 'agy', 'Gemini 4 Neon', 'gemini-4-neon', 1, 0),
+			('prof-auditor-1', 'claude', 'Аудитор кода', 'claude-opus', 1, 1);
+	`)
+	require.NoError(t, err)
+
+	root := writeTestBlagoTree(t)
+	bridge := NewBridge(Config{BlagoDir: root, DisableWatcher: true}, store, &fakeTransport{}, nil)
+
+	wfID, err := bridge.EnsureEpicReviewWorkflow(ctx, "ws-1")
+	require.NoError(t, err)
+	require.NotEmpty(t, wfID)
+
+	var stepCount int
+	require.NoError(t, db.Get(&stepCount, `SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?`, wfID))
+	require.Equal(t, 5, stepCount)
+
+	var assignedProfile string
+	require.NoError(t, db.Get(&assignedProfile, `SELECT agent_profile_id FROM workflow_steps WHERE workflow_id = ? AND name = 'Auto-Review'`, wfID))
+	require.Equal(t, "prof-auditor-1", assignedProfile)
+
+	var reviewPrompt string
+	require.NoError(t, db.Get(&reviewPrompt, `SELECT prompt FROM workflow_steps WHERE workflow_id = ? AND name = 'Auto-Review'`, wfID))
+	require.Contains(t, reviewPrompt, "{{task_prompt}}")
+
+	// Calling again is idempotent.
+	wfID2, err := bridge.EnsureEpicReviewWorkflow(ctx, "ws-1")
+	require.NoError(t, err)
+	require.Equal(t, wfID, wfID2)
+
+	// Deleting Auditor without a replacement clears binding to "" (does not lock onto non-auditor fallback).
+	_, err = db.Exec(`UPDATE agent_profiles SET deleted_at = CURRENT_TIMESTAMP WHERE id = 'prof-auditor-1'`)
+	require.NoError(t, err)
+	_, err = bridge.EnsureEpicReviewWorkflow(ctx, "ws-1")
+	require.NoError(t, err)
+	require.NoError(t, db.Get(&assignedProfile, `SELECT agent_profile_id FROM workflow_steps WHERE workflow_id = ? AND name = 'Auto-Review'`, wfID))
+	require.Equal(t, "", assignedProfile)
+
+	// Once a new Auditor profile is created with a new UUID, Auto-Review automatically binds to it.
+	_, err = db.Exec(`INSERT INTO agent_profiles (id, agent_id, name, model, enabled, sort_order) VALUES ('prof-auditor-2', 'agy', 'Аудитор (новый)', 'gemini-pro', 1, 2)`)
+	require.NoError(t, err)
+
+	wfID3, err := bridge.EnsureEpicReviewWorkflow(ctx, "ws-1")
+	require.NoError(t, err)
+	require.Equal(t, wfID, wfID3)
+
+	require.NoError(t, db.Get(&assignedProfile, `SELECT agent_profile_id FROM workflow_steps WHERE workflow_id = ? AND name = 'Auto-Review'`, wfID))
+	require.Equal(t, "prof-auditor-2", assignedProfile)
+}
