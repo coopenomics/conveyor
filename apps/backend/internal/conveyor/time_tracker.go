@@ -130,7 +130,7 @@ func (b *BlagoBridge) StopMasterTimer(ctx context.Context, componentID, note str
 }
 
 func (b *BlagoBridge) ensureAndLogMasterIssue(ctx context.Context, comp *Component, minutes int, note string, ts time.Time) (string, string, bool) {
-	masterTitle := fmt.Sprintf("[MASTER] Координация компонента: %s", comp.Title)
+	masterTitle := fmt.Sprintf("Управление производством: %s", comp.Title)
 	issueID := strings.TrimSpace(comp.MasterTimeIssueID)
 
 	findIssue := func(id, title string) *BlagoIssue {
@@ -150,8 +150,8 @@ func (b *BlagoBridge) ensureAndLogMasterIssue(ctx context.Context, comp *Compone
 	found := findIssue(issueID, masterTitle)
 	if found == nil && b.transport != nil {
 		desc := fmt.Sprintf(
-			"Техническая задача учёта времени Мастера (координатора) по компоненту #%s «%s».\n"+
-				"Создана автоматически системой BLAGODEV. Время агентов-исполнителей сюда не записывается.",
+			"Единая задача учёта времени Мастера по управлению производством компонента #%s «%s».\n"+
+				"Находится в работе до завершения компонента. Время агентов-исполнителей сюда не записывается.",
 			comp.BlagoID, comp.Title,
 		)
 		if _, err := b.transport.CreateIssue(ctx, comp.BlagoID, masterTitle, desc); err == nil {
@@ -172,7 +172,7 @@ func (b *BlagoBridge) ensureAndLogMasterIssue(ctx context.Context, comp *Compone
 		return found.ID, "", false
 	}
 
-	// Append Master time entry to the issue markdown body and push via FIFO queue
+	// Ensure the single Master production task stays IN_PROGRESS and append time entry
 	hours := float64(minutes) / 60.0
 	line := fmt.Sprintf("\n- **%s** — %d мин (%.2f ч)", ts.Format("2006-01-02 15:04 UTC"), minutes, hours)
 	if note != "" {
@@ -182,7 +182,11 @@ func (b *BlagoBridge) ensureAndLogMasterIssue(ctx context.Context, comp *Compone
 	if err != nil {
 		return found.ID, found.FilePath, false
 	}
-	updated := strings.TrimRight(string(raw), "\n") + line + "\n"
+	text := string(raw)
+	if strings.EqualFold(found.Status, "BACKLOG") || strings.EqualFold(found.Status, "TODO") {
+		text = statusLineRe.ReplaceAllString(text, "status: IN_PROGRESS")
+	}
+	updated := strings.TrimRight(text, "\n") + line + "\n"
 	if err := os.WriteFile(found.FilePath, []byte(updated), 0o644); err != nil {
 		return found.ID, found.FilePath, false
 	}
