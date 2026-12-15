@@ -206,7 +206,8 @@ func isTrueValue(value string) bool {
 }
 
 // ResolveSaved resolves only the runtime recorded with a native conversation.
-// Empty and unknown adapter versions retain the historical standalone path.
+// Empty and unknown adapter versions try standalone first, and when adapterVersion
+// is empty and standalone is unavailable, fall back to the qualified host CLI.
 func ResolveSaved(ctx context.Context, opts ResolveOptions, adapterVersion string) (*LocalRuntime, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -214,6 +215,11 @@ func ResolveSaved(ctx context.Context, opts ResolveOptions, adapterVersion strin
 	variant := acpcompat.AntigravityRuntimeForAdapterVersion(adapterVersion)
 	selected, err := resolveVariant(ctx, opts, variant)
 	if err != nil {
+		if strings.TrimSpace(adapterVersion) == "" && variant == acpcompat.AntigravityRuntimeStandalone {
+			if cliSelected, cliErr := resolveVariant(ctx, opts, acpcompat.AntigravityRuntimeCLI); cliErr == nil {
+				return cliSelected, nil
+			}
+		}
 		return nil, &SavedRuntimeError{Variant: variant, Cause: err}
 	}
 	return selected, nil
