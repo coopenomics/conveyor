@@ -481,7 +481,7 @@ func TestEnsureEpicReviewWorkflowAndProfileHealing(t *testing.T) {
 		CREATE TABLE agent_profiles (id TEXT PRIMARY KEY, agent_id TEXT, name TEXT, model TEXT, enabled INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, deleted_at TIMESTAMP);
 		INSERT INTO workspaces (id, name, created_at) VALUES ('ws-1', 'ВОСХОД', CURRENT_TIMESTAMP);
 		INSERT INTO agent_profiles (id, agent_id, name, model, enabled, sort_order) VALUES
-			('prof-dev', 'agy', 'Gemini 4 Neon', 'gemini-4-neon', 1, 0),
+			('prof-dev', 'agy', 'Разработчик', 'gemini-4-neon', 1, 0),
 			('prof-auditor-1', 'claude', 'Аудитор кода', 'claude-opus', 1, 1);
 	`)
 	require.NoError(t, err)
@@ -496,6 +496,10 @@ func TestEnsureEpicReviewWorkflowAndProfileHealing(t *testing.T) {
 	var stepCount int
 	require.NoError(t, db.Get(&stepCount, `SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?`, wfID))
 	require.Equal(t, 5, stepCount)
+
+	var devAssigned string
+	require.NoError(t, db.Get(&devAssigned, `SELECT agent_profile_id FROM workflow_steps WHERE workflow_id = ? AND name = 'In Progress'`, wfID))
+	require.Equal(t, "prof-dev", devAssigned)
 
 	var assignedProfile string
 	require.NoError(t, db.Get(&assignedProfile, `SELECT agent_profile_id FROM workflow_steps WHERE workflow_id = ? AND name = 'Auto-Review'`, wfID))

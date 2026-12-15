@@ -230,28 +230,65 @@ func (b *BlagoBridge) resolveDefaults(ctx context.Context, workspaceID, workflow
 	return workspaceID, workflowID, agentProfileID, repos
 }
 
-func (b *BlagoBridge) resolveExactRoleProfileID(ctx context.Context, preferredRole string) string {
+func (b *BlagoBridge) resolveExactRoleProfileID(ctx context.Context, preferredRoles ...string) string {
 	cat, _ := b.ListCatalog(ctx)
-	roleLower := strings.ToLower(strings.TrimSpace(preferredRole))
-	if roleLower == "" {
-		return ""
-	}
-	for _, p := range cat.AgentProfiles {
-		if strings.Contains(strings.ToLower(p.Name), roleLower) {
-			return p.ID
+	for _, raw := range preferredRoles {
+		roleLower := strings.ToLower(strings.TrimSpace(raw))
+		if roleLower == "" {
+			continue
+		}
+		for _, p := range cat.AgentProfiles {
+			if strings.Contains(strings.ToLower(p.Name), roleLower) {
+				return p.ID
+			}
 		}
 	}
 	return ""
 }
 
+func (b *BlagoBridge) healWorkflowStepProfile(ctx context.Context, workflowID, stepName, targetProfileID string) {
+	var step struct {
+		ID             string `db:"id"`
+		AgentProfileID string `db:"agent_profile_id"`
+	}
+	stepErr := b.store.reader.GetContext(ctx, &step, b.store.reader.Rebind(`
+		SELECT id, COALESCE(agent_profile_id, '') AS agent_profile_id
+		FROM workflow_steps
+		WHERE workflow_id = ? AND name = ?
+		LIMIT 1
+	`), workflowID, stepName)
+	if stepErr != nil || step.ID == "" {
+		return
+	}
+	currentID := strings.TrimSpace(step.AgentProfileID)
+	needsRebind := currentID == ""
+	if !needsRebind {
+		var activeID string
+		pErr := b.store.reader.GetContext(ctx, &activeID, b.store.reader.Rebind(`
+			SELECT id FROM agent_profiles
+			WHERE id = ? AND deleted_at IS NULL AND COALESCE(enabled, 1) = 1
+			LIMIT 1
+		`), currentID)
+		if pErr != nil || activeID == "" {
+			needsRebind = true
+		}
+	}
+	if needsRebind && currentID != targetProfileID {
+		_, _ = b.store.writer.ExecContext(ctx, b.store.writer.Rebind(`
+			UPDATE workflow_steps SET agent_profile_id = ?, updated_at = ? WHERE id = ?
+		`), targetProfileID, time.Now().UTC(), step.ID)
+	}
+}
+
 // EnsureEpicReviewWorkflow creates (or reuses and self-heals) the dedicated BMAD Epic workflow
-// with an automated Auto-Review step bound to the current Auditor profile (when present).
+// with In Progress bound to Developer and Auto-Review bound to Auditor (when present).
 func (b *BlagoBridge) EnsureEpicReviewWorkflow(ctx context.Context, workspaceID string) (string, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
 	if workspaceID == "" {
 		return "", fmt.Errorf("conveyor: workspace_id is required")
 	}
 
+	devProfileID := b.resolveExactRoleProfileID(ctx, "разработчик", "dev")
 	auditorProfileID := b.resolveExactRoleProfileID(ctx, "аудитор")
 
 	var existingID string
@@ -262,37 +299,9 @@ func (b *BlagoBridge) EnsureEpicReviewWorkflow(ctx context.Context, workspaceID 
 		LIMIT 1
 	`), workspaceID, EpicReviewWorkflowName)
 	if err == nil && existingID != "" {
-		// Self-heal Auto-Review step binding if unbound or if its previous profile was deleted/disabled.
-		var step struct {
-			ID             string `db:"id"`
-			AgentProfileID string `db:"agent_profile_id"`
-		}
-		stepErr := b.store.reader.GetContext(ctx, &step, b.store.reader.Rebind(`
-			SELECT id, COALESCE(agent_profile_id, '') AS agent_profile_id
-			FROM workflow_steps
-			WHERE workflow_id = ? AND name = 'Auto-Review'
-			LIMIT 1
-		`), existingID)
-		if stepErr == nil && step.ID != "" {
-			currentID := strings.TrimSpace(step.AgentProfileID)
-			needsRebind := currentID == ""
-			if !needsRebind {
-				var activeID string
-				pErr := b.store.reader.GetContext(ctx, &activeID, b.store.reader.Rebind(`
-					SELECT id FROM agent_profiles
-					WHERE id = ? AND deleted_at IS NULL AND COALESCE(enabled, 1) = 1
-					LIMIT 1
-				`), currentID)
-				if pErr != nil || activeID == "" {
-					needsRebind = true
-				}
-			}
-			if needsRebind && currentID != auditorProfileID {
-				_, _ = b.store.writer.ExecContext(ctx, b.store.writer.Rebind(`
-					UPDATE workflow_steps SET agent_profile_id = ?, updated_at = ? WHERE id = ?
-				`), auditorProfileID, time.Now().UTC(), step.ID)
-			}
-		}
+		// Self-heal step bindings if unbound or if their previous profile was deleted/disabled.
+		b.healWorkflowStepProfile(ctx, existingID, "In Progress", devProfileID)
+		b.healWorkflowStepProfile(ctx, existingID, "Auto-Review", auditorProfileID)
 		return existingID, nil
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -370,7 +379,7 @@ func (b *BlagoBridge) EnsureEpicReviewWorkflow(ctx context.Context, workspaceID 
 	}
 	steps := []stepSpec{
 		{backlogID, "Backlog", 0, "bg-neutral-400", "", backlogEvents, 0, 0, "", 0, 0},
-		{inProgressID, "In Progress", 1, "bg-blue-500", "", inProgressEvents, 1, 1, "", 1, 0},
+		{inProgressID, "In Progress", 1, "bg-blue-500", "", inProgressEvents, 1, 1, devProfileID, 1, 0},
 		{autoReviewID, "Auto-Review", 2, "bg-purple-500", reviewPrompt, autoReviewEvents, 0, 1, auditorProfileID, 0, 0},
 		{humanReviewID, "Human Review", 3, "bg-yellow-500", "", humanReviewEvents, 0, 1, "", 0, 0},
 		{doneID, "Done", 4, "bg-green-500", "", doneEvents, 0, 0, "", 0, 1},
@@ -447,7 +456,11 @@ func (b *BlagoBridge) LaunchIssue(ctx context.Context, issueID string, req Launc
 		}
 	}
 
-	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, req.WorkspaceID, req.WorkflowID, req.AgentProfileID, repoIDs)
+	reqProfileID := req.AgentProfileID
+	if strings.TrimSpace(reqProfileID) == "" {
+		reqProfileID = b.resolveExactRoleProfileID(ctx, "разработчик", "dev")
+	}
+	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, req.WorkspaceID, req.WorkflowID, reqProfileID, repoIDs)
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
 	}
@@ -547,6 +560,9 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 		}, nil
 	}
 
+	if strings.TrimSpace(agentProfileID) == "" {
+		agentProfileID = b.resolveExactRoleProfileID(ctx, "оркестратор")
+	}
 	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, workspaceID, workflowID, agentProfileID, comp.RepoIDs)
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
@@ -646,6 +662,13 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 		}, nil
 	}
 
+	if strings.TrimSpace(agentProfileID) == "" {
+		if phaseKey == "audit" {
+			agentProfileID = b.resolveExactRoleProfileID(ctx, "аудитор")
+		} else {
+			agentProfileID = b.resolveExactRoleProfileID(ctx, "аналитик", "prd")
+		}
+	}
 	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, workspaceID, workflowID, agentProfileID, comp.RepoIDs)
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")

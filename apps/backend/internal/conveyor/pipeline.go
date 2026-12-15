@@ -806,11 +806,12 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		prListText = "Привязанные PR релиза:\n" + strings.Join(lines, "\n")
 	}
 
-	var title, prompt, preferredRole string
+	var title, prompt string
+	var preferredRoles []string
 	switch stage {
 	case PipeCI:
 		title = fmt.Sprintf("[Blackbox · #%s] %s", comp.BlagoID, comp.Title)
-		preferredRole = "релиз"
+		preferredRoles = []string{"релиз", "оркестратор"}
 		prompt = fmt.Sprintf(
 			"Автоматический этап конвейера: **Blackbox** для компонента **#%s %s**.\n\n%s\n\n"+
 				"1. **Гейт входа:** проверь список PR через MCP `blago_get_pipeline_state`. Если привязанных PR нет — остановись и вызови `blago_request_stage_transition` с `target_stage: \"dev\"`.\n"+
@@ -822,7 +823,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		)
 	case PipeAudit:
 		title = fmt.Sprintf("[Аудит #%d · #%s] %s", p.AuditRound, comp.BlagoID, comp.Title)
-		preferredRole = "аудитор"
+		preferredRoles = []string{"аудитор"}
 		prompt = fmt.Sprintf(
 			"Автоматический этап конвейера: **Аудит и правки (раунд %d)** для компонента **#%s %s**.\n\n%s\n\n"+
 				"1. **Жёсткое правило входа:** первым шагом проверь список PR через MCP `blago_get_pipeline_state`. Если привязанных PR нет — **НЕ создавай PR сам и НЕ проводи аудит**, немедленно остановись и сообщи Мастеру вернуть конвейер на этап «Дев» для создания и привязки релизного PR.\n"+
@@ -832,7 +833,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		)
 	case PipeDocs:
 		title = fmt.Sprintf("[Документация · #%s] %s", comp.BlagoID, comp.Title)
-		preferredRole = "prd"
+		preferredRoles = []string{"аналитик", "prd"}
 		nextAfterDocs := NextForwardStage(PipeDocs, p.DocsRequired, p.BlackboxRequired, p.TestnetRequired, p.ApprovalRequired)
 		prompt = fmt.Sprintf(
 			"Автоматический этап конвейера: **Документация** для компонента **#%s %s**.\n\n"+
@@ -843,7 +844,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		)
 	case PipeTestnet:
 		title = fmt.Sprintf("[Тестнет · #%s] %s", comp.BlagoID, comp.Title)
-		preferredRole = "релиз"
+		preferredRoles = []string{"релиз", "оркестратор"}
 		nextAfterTestnet := NextForwardStage(PipeTestnet, p.DocsRequired, p.BlackboxRequired, p.TestnetRequired, p.ApprovalRequired)
 		prompt = fmt.Sprintf(
 			"Автоматический этап конвейера: **Выкладка в Тестнет** для компонента **#%s %s**.\n\n"+
@@ -854,7 +855,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		)
 	case PipeProd:
 		title = fmt.Sprintf("[Продакшн · #%s] %s", comp.BlagoID, comp.Title)
-		preferredRole = "релиз"
+		preferredRoles = []string{"релиз", "оркестратор"}
 		prompt = fmt.Sprintf(
 			"Автоматический этап конвейера: **Выкладка в Продакшн** (одобрено Мастером) для компонента **#%s %s**.\n\n"+
 				"1. Выполни выкладку одобренного релиза в продакшн.\n"+
@@ -867,13 +868,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 	}
 
 	cat, _ := b.ListCatalog(ctx)
-	profileID := ""
-	for _, prof := range cat.AgentProfiles {
-		if strings.Contains(strings.ToLower(prof.Name), preferredRole) {
-			profileID = prof.ID
-			break
-		}
-	}
+	profileID := b.resolveExactRoleProfileID(ctx, preferredRoles...)
 	wfID := ""
 	for _, wf := range cat.Workflows {
 		if strings.EqualFold(strings.TrimSpace(wf.Name), "development") {

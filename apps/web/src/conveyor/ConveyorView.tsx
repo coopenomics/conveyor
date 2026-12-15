@@ -165,14 +165,18 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
       if (cat) {
         setCatalog(cat);
         if (!launchWorkflowId && cat.workflows?.[0]) setLaunchWorkflowId(cat.workflows[0].id);
-        const prefProfile =
-          cat.agent_profiles?.find(
-            (p) => p.name.includes("PRD") || p.model.toLowerCase().includes("gemini"),
-          ) ?? cat.agent_profiles?.[0];
-        if (prefProfile) {
-          if (!launchProfileId) setLaunchProfileId(prefProfile.id);
-          if (!orchProfileId) setOrchProfileId(prefProfile.id);
-        }
+        const profiles = cat.agent_profiles ?? [];
+        const findProfile = (...keywords: string[]) => {
+          for (const kw of keywords) {
+            const match = profiles.find((p) => p.name.toLowerCase().includes(kw));
+            if (match) return match;
+          }
+          return profiles.find((p) => p.model.toLowerCase().includes("gemini")) ?? profiles[0];
+        };
+        const devProfile = findProfile("разработчик", "dev");
+        const orchProfile = findProfile("оркестратор", "аналитик", "prd");
+        if (devProfile && !launchProfileId) setLaunchProfileId(devProfile.id);
+        if (orchProfile && !orchProfileId) setOrchProfileId(orchProfile.id);
       }
       const sortedProjects = (pr.projects ?? []).map((p) => ({
         ...p,
@@ -443,11 +447,19 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
     setErrorMsg(null);
     try {
       let profileId = orchProfileId || undefined;
-      if (phase === "audit" && catalog?.agent_profiles) {
-        const auditor = catalog.agent_profiles.find((p) =>
-          p.name.toLowerCase().includes("аудитор"),
-        );
-        if (auditor) profileId = auditor.id;
+      if (catalog?.agent_profiles) {
+        if (phase === "audit") {
+          const auditor = catalog.agent_profiles.find((p) =>
+            p.name.toLowerCase().includes("аудитор"),
+          );
+          if (auditor) profileId = auditor.id;
+        } else {
+          const analyst = catalog.agent_profiles.find((p) => {
+            const name = p.name.toLowerCase();
+            return name.includes("аналитик") || name.includes("prd");
+          });
+          if (analyst) profileId = analyst.id;
+        }
       }
       const res = await launchBMADPhase(detail.component.blago_id, {
         phase,
