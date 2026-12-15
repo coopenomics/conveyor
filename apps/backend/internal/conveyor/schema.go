@@ -1,0 +1,107 @@
+package conveyor
+
+import (
+	"fmt"
+
+	"github.com/jmoiron/sqlx"
+)
+
+const schemaDDL = `
+CREATE TABLE IF NOT EXISTS conveyor_projects (
+	blago_id TEXT PRIMARY KEY,
+	hash TEXT NOT NULL DEFAULT '',
+	slug TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	dir_path TEXT NOT NULL DEFAULT '',
+	repo_ids_json TEXT NOT NULL DEFAULT '[]',
+	synced_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conveyor_components (
+	blago_id TEXT PRIMARY KEY,
+	project_blago_id TEXT NOT NULL,
+	hash TEXT NOT NULL DEFAULT '',
+	slug TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	dir_path TEXT NOT NULL DEFAULT '',
+	coordinator_id TEXT NOT NULL DEFAULT '',
+	master_time_issue_id TEXT NOT NULL DEFAULT '',
+	repo_ids_json TEXT NOT NULL DEFAULT '[]',
+	synced_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_conveyor_components_project
+	ON conveyor_components(project_blago_id);
+
+CREATE TABLE IF NOT EXISTS conveyor_releases (
+	id TEXT PRIMARY KEY,
+	component_blago_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	stage TEXT NOT NULL DEFAULT 'dev',
+	workflow_id TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	released_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_conveyor_releases_component
+	ON conveyor_releases(component_blago_id);
+
+CREATE TABLE IF NOT EXISTS conveyor_release_tasks (
+	release_id TEXT NOT NULL,
+	kandev_task_id TEXT NOT NULL,
+	blago_issue_id TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (release_id, kandev_task_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_conveyor_release_tasks_issue
+	ON conveyor_release_tasks(blago_issue_id);
+
+CREATE TABLE IF NOT EXISTS conveyor_artifacts (
+	id TEXT PRIMARY KEY,
+	scope TEXT NOT NULL,
+	scope_id TEXT NOT NULL,
+	blago_req_id TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL DEFAULT 'other',
+	title TEXT NOT NULL,
+	file_path TEXT NOT NULL,
+	publish_mode TEXT NOT NULL DEFAULT 'manual',
+	publish_status TEXT NOT NULL DEFAULT 'draft_local',
+	updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_conveyor_artifacts_scope
+	ON conveyor_artifacts(scope, scope_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conveyor_artifacts_file_path
+	ON conveyor_artifacts(file_path);
+
+CREATE TABLE IF NOT EXISTS conveyor_master_time_logs (
+	id TEXT PRIMARY KEY,
+	component_blago_id TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	blago_issue_id TEXT NOT NULL DEFAULT '',
+	started_at TEXT NOT NULL,
+	stopped_at TEXT NOT NULL DEFAULT '',
+	minutes INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT '',
+	synced_to_blago INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_conveyor_master_time_component
+	ON conveyor_master_time_logs(component_blago_id);
+`
+
+// InitSchema idempotently creates all conveyor_* tables without touching upstream Kandev schema.
+func InitSchema(db *sqlx.DB) error {
+	if db == nil {
+		return fmt.Errorf("conveyor: nil database handle")
+	}
+	if _, err := db.Exec(schemaDDL); err != nil {
+		return fmt.Errorf("conveyor: init schema: %w", err)
+	}
+	return nil
+}
