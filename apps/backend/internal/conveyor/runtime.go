@@ -523,7 +523,22 @@ func mapKandevStateToBlago(kandevState string) string {
 
 var statusLineRe = regexp.MustCompile(`(?m)^status:\s*.*$`)
 
-func (b *BlagoBridge) syncIssueStatusToBlago(ctx context.Context, issueID, newStatus string) {
+var validBlagoIssueStatuses = map[string]bool{
+	"BACKLOG":     true,
+	"TODO":        true,
+	"IN_PROGRESS": true,
+	"ON_REVIEW":   true,
+	"DONE":        true,
+	"CANCELLED":   true,
+}
+
+// UpdateIssueStatusInBlago updates a Blagorost issue's status in its markdown file and pushes
+// the change via the current user's FIFO blago transport.
+func (b *BlagoBridge) UpdateIssueStatusInBlago(ctx context.Context, issueID, newStatus string) error {
+	newStatus = strings.ToUpper(strings.TrimSpace(newStatus))
+	if !validBlagoIssueStatuses[newStatus] {
+		return fmt.Errorf("недопустимый статус задачи: %q", newStatus)
+	}
 	var found *BlagoIssue
 	for _, iss := range b.ListIssues("", "") {
 		if strings.EqualFold(iss.ID, issueID) {
@@ -533,32 +548,68 @@ func (b *BlagoBridge) syncIssueStatusToBlago(ctx context.Context, issueID, newSt
 		}
 	}
 	if found == nil || found.FilePath == "" {
-		return
+		return fmt.Errorf("%w: issue %s", ErrNotFound, issueID)
+	}
+	if found.ComponentID != "" {
+		if err := b.CheckComponentAccess(ctx, found.ComponentID); err != nil {
+			return err
+		}
 	}
 	if strings.EqualFold(found.Status, newStatus) {
-		return
+		return nil
 	}
-	raw, err := os.ReadFile(found.FilePath)
+
+	transport, userDir := b.TransportForContext(ctx)
+	targetPath := found.FilePath
+	// If user has an isolated Blago workspace, locate the matching issue file inside userDir.
+	if userDir != "" && !strings.HasPrefix(targetPath, userDir) {
+		if userSnap, err := ScanBlagoDir(userDir); err == nil {
+			for _, uiss := range userSnap.Issues {
+				if strings.EqualFold(uiss.ID, found.ID) && uiss.FilePath != "" {
+					targetPath = uiss.FilePath
+					break
+				}
+			}
+		}
+	}
+
+	raw, err := os.ReadFile(targetPath)
 	if err != nil {
-		return
+		return fmt.Errorf("conveyor read issue file: %w", err)
 	}
 	text := string(raw)
 	if !statusLineRe.MatchString(text) {
-		return
+		return fmt.Errorf("conveyor: status field not found in %s", targetPath)
 	}
 	updated := statusLineRe.ReplaceAllString(text, "status: "+newStatus)
 	if updated == text {
-		return
+		return nil
 	}
-	if err := os.WriteFile(found.FilePath, []byte(updated), 0o644); err != nil {
-		b.logger.Warn("conveyor write blago issue status failed", zap.String("issue_id", issueID), zap.Error(err))
-		return
+	if err := os.WriteFile(targetPath, []byte(updated), 0o644); err != nil {
+		return fmt.Errorf("conveyor write blago issue status: %w", err)
 	}
-	if b.transport != nil {
-		if err := b.transport.PushPaths(ctx, []string{found.ID}); err != nil {
-			b.logger.Warn("conveyor push blago issue status failed", zap.String("issue_id", issueID), zap.Error(err))
-			return
+	if transport != nil {
+		if err := transport.PushPaths(ctx, []string{found.ID}); err != nil {
+			if isBlagoAuthError(err) {
+				if uid := b.CurrentRequestUserID(ctx); uid != "" {
+					_ = b.store.MarkUserBlagoSessionStatus(ctx, uid, "expired")
+				}
+			}
+			return fmt.Errorf("blago push %s: %w", found.ID, err)
 		}
 	}
-	_ = b.ScanAndSync(ctx)
+	if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.IsIsolated() {
+		if snap, err := ScanBlagoDir(acc.BlagoDir); err == nil {
+			b.mergeSnapshot(snap)
+		}
+	} else {
+		_ = b.ScanAndSync(ctx)
+	}
+	return nil
+}
+
+func (b *BlagoBridge) syncIssueStatusToBlago(ctx context.Context, issueID, newStatus string) {
+	if err := b.UpdateIssueStatusInBlago(ctx, issueID, newStatus); err != nil {
+		b.logger.Warn("conveyor sync blago issue status failed", zap.String("issue_id", issueID), zap.Error(err))
+	}
 }

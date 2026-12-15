@@ -126,6 +126,10 @@ CREATE TABLE IF NOT EXISTS conveyor_user_blago_accounts (
 	blago_env TEXT NOT NULL DEFAULT 'production',
 	blago_dir TEXT NOT NULL DEFAULT '',
 	session_status TEXT NOT NULL DEFAULT 'active',
+	allowed_project_ids TEXT NOT NULL DEFAULT '[]',
+	allowed_component_ids TEXT NOT NULL DEFAULT '[]',
+	last_pull_at TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
 	linked_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -141,5 +145,9 @@ func InitSchema(db *sqlx.DB) error {
 	}
 	// Additive column migrations for existing databases (ignore duplicate column errors).
 	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN prs_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN allowed_project_ids TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN allowed_component_ids TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN last_pull_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`)
 	return nil
 }

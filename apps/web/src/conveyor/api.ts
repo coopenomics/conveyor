@@ -467,15 +467,45 @@ export function attachPipelinePR(
 export interface UserBlagoStatus {
   user_id?: string;
   linked: boolean;
+  isolated?: boolean;
   session_status: "active" | "expired" | "unlinked";
   blago_username: string;
   blago_coopname?: string;
   blago_env?: string;
+  projects_count?: number;
+  components_count?: number;
+  last_pull_at?: string;
+  last_error?: string;
   linked_at?: string;
+}
+
+export interface BlagoLoginResponse {
+  linked: boolean;
+  requires_2fa?: boolean;
+  challenge_id?: string;
+  prompt?: string;
+  session_status: "active" | "expired" | "unlinked";
+  blago_username?: string;
+  blago_coopname?: string;
+  blago_env?: string;
+  isolated: boolean;
+  syncing?: boolean;
+  projects_count?: number;
 }
 
 export function getMyBlagoAccount() {
   return fetchJson<UserBlagoStatus>("/api/v1/conveyor/me/blago", { cache: "no-store" });
+}
+
+export function loginMyBlagoAccount(email: string, password: string) {
+  return postJson<BlagoLoginResponse>("/api/v1/conveyor/me/blago/login", { email, password });
+}
+
+export function submitMyBlagoLogin2FA(challengeId: string, code: string) {
+  return postJson<BlagoLoginResponse>("/api/v1/conveyor/me/blago/login/2fa", {
+    challenge_id: challengeId,
+    code,
+  });
 }
 
 export function linkMyBlagoAccount(payload: {
@@ -488,4 +518,11 @@ export function linkMyBlagoAccount(payload: {
 
 export function logoutMyBlagoAccount() {
   return postJson<UserBlagoStatus>("/api/v1/conveyor/me/blago/logout", {});
+}
+
+export function updateBlagoIssueStatus(issueId: string, status: string) {
+  return patchJson<{ id: string; status: string }>(
+    `/api/v1/conveyor/issues/${encodeURIComponent(issueId)}/status`,
+    { status },
+  );
 }

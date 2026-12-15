@@ -147,15 +147,22 @@ func (b *BlagoBridge) ensureAndLogMasterIssue(ctx context.Context, comp *Compone
 		return nil
 	}
 
+	transport, _ := b.TransportForContext(ctx)
 	found := findIssue(issueID, masterTitle)
-	if found == nil && b.transport != nil {
+	if found == nil && transport != nil {
 		desc := fmt.Sprintf(
 			"Единая задача учёта времени Мастера по управлению производством компонента #%s «%s».\n"+
 				"Находится в работе до завершения компонента. Время агентов-исполнителей сюда не записывается.",
 			comp.BlagoID, comp.Title,
 		)
-		if _, err := b.transport.CreateIssue(ctx, comp.BlagoID, masterTitle, desc); err == nil {
-			_ = b.ScanAndSync(ctx)
+		if _, err := transport.CreateIssue(ctx, comp.BlagoID, masterTitle, desc); err == nil {
+			if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.IsIsolated() {
+				if snap, serr := ScanBlagoDir(acc.BlagoDir); serr == nil {
+					b.mergeSnapshot(snap)
+				}
+			} else {
+				_ = b.ScanAndSync(ctx)
+			}
 			found = findIssue("", masterTitle)
 		}
 	}
@@ -191,11 +198,22 @@ func (b *BlagoBridge) ensureAndLogMasterIssue(ctx context.Context, comp *Compone
 		return found.ID, found.FilePath, false
 	}
 
-	if b.transport != nil {
-		if err := b.transport.PushPaths(ctx, []string{found.ID}); err != nil {
+	if transport != nil {
+		if err := transport.PushPaths(ctx, []string{found.ID}); err != nil {
+			if isBlagoAuthError(err) {
+				if uid := b.CurrentRequestUserID(ctx); uid != "" {
+					_ = b.store.MarkUserBlagoSessionStatus(ctx, uid, "expired")
+				}
+			}
 			return found.ID, found.FilePath, false
 		}
-		_ = b.ScanAndSync(ctx)
+		if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.IsIsolated() {
+			if snap, serr := ScanBlagoDir(acc.BlagoDir); serr == nil {
+				b.mergeSnapshot(snap)
+			}
+		} else {
+			_ = b.ScanAndSync(ctx)
+		}
 		return found.ID, found.FilePath, true
 	}
 	return found.ID, found.FilePath, false

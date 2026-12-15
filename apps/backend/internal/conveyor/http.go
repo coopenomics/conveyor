@@ -105,14 +105,55 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
-			"user_id":        acc.UserID,
-			"linked":         acc.SessionStatus == "active",
-			"session_status": acc.SessionStatus,
-			"blago_username": acc.BlagoUsername,
-			"blago_coopname": acc.BlagoCoopname,
-			"blago_env":      acc.BlagoEnv,
-			"linked_at":      acc.LinkedAt,
+			"user_id":          acc.UserID,
+			"linked":           acc.SessionStatus == "active",
+			"isolated":         acc.IsIsolated(),
+			"session_status":   acc.SessionStatus,
+			"blago_username":   acc.BlagoUsername,
+			"blago_coopname":   acc.BlagoCoopname,
+			"blago_env":        acc.BlagoEnv,
+			"projects_count":   len(acc.AllowedProjectIDs()),
+			"components_count": len(acc.AllowedComponentIDs()),
+			"last_pull_at":     acc.LastPullAt,
+			"last_error":       acc.LastError,
+			"linked_at":        acc.LinkedAt,
 		})
+	})
+
+	g.POST("/me/blago/login", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
+		var body struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		res, err := bridge.StartBlagoLogin(ctx, body.Email, body.Password)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+
+	g.POST("/me/blago/login/2fa", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
+		var body struct {
+			ChallengeID string `json:"challenge_id"`
+			Code        string `json:"code"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		res, err := bridge.SubmitBlagoLogin2FA(ctx, body.ChallengeID, body.Code)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, res)
 	})
 
 	g.POST("/me/blago/link", func(c *gin.Context) {
@@ -144,11 +185,8 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 
 	g.POST("/me/blago/logout", func(c *gin.Context) {
 		ctx := requestContextWithGinIdentity(c)
-		uid := bridge.CurrentRequestUserID(ctx)
-		if uid != "" {
-			_ = bridge.Store().MarkUserBlagoSessionStatus(ctx, uid, "unlinked")
-		}
-		c.JSON(http.StatusOK, gin.H{"linked": false, "session_status": "unlinked"})
+		_ = bridge.LogoutCurrentUserBlago(ctx)
+		c.JSON(http.StatusOK, gin.H{"linked": false, "isolated": false, "session_status": "unlinked"})
 	})
 
 	g.GET("/catalog", func(c *gin.Context) {
@@ -161,20 +199,31 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 	})
 
 	g.GET("/pipelines", func(c *gin.Context) {
-		items, err := bridge.Store().ListDashboardPipelines(c.Request.Context())
+		ctx := requestContextWithGinIdentity(c)
+		items, err := bridge.Store().ListDashboardPipelines(ctx)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		items = bridge.FilterPipelinesForContext(ctx, items)
 		c.JSON(http.StatusOK, gin.H{"pipelines": items})
 	})
 
 	g.POST("/sync", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
 		var body struct {
 			Pull bool `json:"pull"`
 		}
 		_ = c.ShouldBindJSON(&body)
-		if err := bridge.SyncNow(c.Request.Context(), body.Pull); err != nil {
+		if acc := bridge.CurrentUserBlagoAccount(ctx); acc != nil && acc.SessionStatus == "active" && acc.IsIsolated() {
+			if _, err := bridge.SyncUserBlago(ctx, acc.UserID); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "status": bridge.Status()})
+				return
+			}
+			c.JSON(http.StatusOK, bridge.Status())
+			return
+		}
+		if err := bridge.SyncNow(ctx, body.Pull); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "status": bridge.Status()})
 			return
 		}
@@ -182,18 +231,25 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 	})
 
 	g.GET("/projects", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
 		includeComponents := c.DefaultQuery("include_components", "true") != "false"
-		projects, err := bridge.Store().ListProjects(c.Request.Context(), includeComponents)
+		projects, err := bridge.Store().ListProjects(ctx, includeComponents)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		projects = bridge.FilterProjectsForContext(ctx, projects)
 		c.JSON(http.StatusOK, gin.H{"projects": projects})
 	})
 
 	g.GET("/projects/:id", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
 		id := c.Param("id")
-		proj, err := bridge.Store().GetProject(c.Request.Context(), id)
+		if err := bridge.CheckProjectAccess(ctx, id); err != nil {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		proj, err := bridge.Store().GetProject(ctx, id)
 		if errors.Is(err, ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "project not found"})
 			return
@@ -202,7 +258,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		artifacts, _ := bridge.Store().ListArtifacts(c.Request.Context(), string(ScopeProject), id, "")
+		artifacts, _ := bridge.Store().ListArtifacts(ctx, string(ScopeProject), id, "")
 		c.JSON(http.StatusOK, gin.H{
 			"project":   proj,
 			"artifacts": artifacts,
@@ -210,6 +266,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 	})
 
 	g.GET("/projects/:id/chat", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
 		id := c.Param("id")
 		days := 7
 		if raw := strings.TrimSpace(c.Query("days")); raw != "" {
@@ -219,7 +276,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		}
 		query := c.Query("q")
 		aclUser := c.Query("user")
-		msgs, err := bridge.QueryProjectChat(c.Request.Context(), id, days, query, aclUser)
+		msgs, err := bridge.QueryProjectChat(ctx, id, days, query, aclUser)
 		if errors.Is(err, ErrAccessDenied) {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 			return
@@ -236,10 +293,11 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 	})
 
 	g.GET("/projects/:id/meetings", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
 		id := c.Param("id")
 		meetingName := c.Query("name")
 		aclUser := c.Query("user")
-		meetings, err := bridge.ListProjectMeetings(c.Request.Context(), id, meetingName, aclUser)
+		meetings, err := bridge.ListProjectMeetings(ctx, id, meetingName, aclUser)
 		if errors.Is(err, ErrAccessDenied) {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 			return
@@ -256,8 +314,15 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 	})
 
 	g.GET("/components", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
 		projectID := strings.TrimSpace(c.Query("project_id"))
-		comps, err := bridge.Store().ListComponents(c.Request.Context(), projectID)
+		if projectID != "" {
+			if err := bridge.CheckProjectAccess(ctx, projectID); err != nil {
+				c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+				return
+			}
+		}
+		comps, err := bridge.Store().ListComponents(ctx, projectID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -266,8 +331,13 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 	})
 
 	g.GET("/components/:id", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
 		id := c.Param("id")
-		comp, err := bridge.Store().GetComponent(c.Request.Context(), id)
+		if err := bridge.CheckComponentAccess(ctx, id); err != nil {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		comp, err := bridge.Store().GetComponent(ctx, id)
 		if errors.Is(err, ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
 			return
@@ -276,11 +346,11 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		artifacts, _ := bridge.Store().ListArtifacts(c.Request.Context(), string(ScopeComponent), id, "")
-		releases, _ := bridge.Store().ListReleases(c.Request.Context(), id)
+		artifacts, _ := bridge.Store().ListArtifacts(ctx, string(ScopeComponent), id, "")
+		releases, _ := bridge.Store().ListReleases(ctx, id)
 		issues := bridge.ListIssues("", id)
-		linkedTasks := bridge.LinkedTasksByBlagoIssue(c.Request.Context())
-		pipeline, _ := bridge.Store().GetOrCreateComponentPipeline(c.Request.Context(), comp)
+		linkedTasks := bridge.LinkedTasksByBlagoIssue(ctx)
+		pipeline, _ := bridge.Store().GetOrCreateComponentPipeline(ctx, comp)
 		c.JSON(http.StatusOK, gin.H{
 			"component":    comp,
 			"artifacts":    artifacts,
@@ -289,6 +359,31 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			"linked_tasks": linkedTasks,
 			"pipeline":     pipeline,
 		})
+	})
+
+	g.PATCH("/issues/:id/status", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
+		id := c.Param("id")
+		var body struct {
+			Status string `json:"status"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if err := bridge.UpdateIssueStatusInBlago(ctx, id, body.Status); err != nil {
+			if errors.Is(err, ErrAccessDenied) {
+				c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+				return
+			}
+			if errors.Is(err, ErrNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"id": id, "status": strings.ToUpper(strings.TrimSpace(body.Status))})
 	})
 
 	g.PATCH("/components/:id/pipeline/options", func(c *gin.Context) {

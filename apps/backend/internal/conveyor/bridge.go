@@ -58,13 +58,15 @@ type BlagoBridge struct {
 	transport BlagoTransport
 	logger    *zap.Logger
 
-	mu            sync.RWMutex
-	deps          RuntimeDeps
-	snapshot      *BlagoSnapshot
-	watcherActive bool
-	lastSyncAt    time.Time
-	lastPullAt    time.Time
-	lastError     string
+	mu             sync.RWMutex
+	deps           RuntimeDeps
+	snapshot       *BlagoSnapshot
+	userTransports map[string]*CLITransport
+	pendingLogins  map[string]*pendingPTYLogin
+	watcherActive  bool
+	lastSyncAt     time.Time
+	lastPullAt     time.Time
+	lastError      string
 }
 
 // NewFromEnv initializes Store + CLITransport + BlagoBridge from environment configuration.
@@ -141,6 +143,7 @@ func (b *BlagoBridge) Status() SyncStatus {
 // and periodically pulls updates until ctx is canceled.
 func (b *BlagoBridge) Start(ctx context.Context) {
 	defer func() {
+		b.closeUserResources()
 		if b.transport != nil {
 			b.transport.Close()
 		}
@@ -420,11 +423,16 @@ func (b *BlagoBridge) SaveArtifact(ctx context.Context, req SaveArtifactRequest)
 	pubStatus := PublishStatusPendingApproval
 	blagoReqID := ""
 
-	if req.PublishMode == PublishModeAuto && b.transport != nil {
-		if _, err := b.transport.CreateRequirement(ctx, req.ScopeID, req.Title, req.Content); err != nil {
+	transport, _ := b.TransportForContext(ctx)
+	if req.PublishMode == PublishModeAuto && transport != nil {
+		if _, err := transport.CreateRequirement(ctx, req.ScopeID, req.Title, req.Content); err != nil {
 			return nil, fmt.Errorf("conveyor: auto-publish requirement: %w", err)
 		}
-		_ = b.ScanAndSync(ctx)
+		if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.IsIsolated() {
+			_, _ = b.SyncUserBlago(ctx, acc.UserID)
+		} else {
+			_ = b.ScanAndSync(ctx)
+		}
 		pubStatus = PublishStatusPublished
 	} else {
 		if err := os.WriteFile(fullPath, []byte(req.Content), 0o644); err != nil {
@@ -464,12 +472,13 @@ func (b *BlagoBridge) PublishArtifact(ctx context.Context, artifactID string) (*
 	if err != nil {
 		return nil, err
 	}
-	if b.transport == nil {
+	transport, _ := b.TransportForContext(ctx)
+	if transport == nil {
 		return nil, fmt.Errorf("conveyor: blago transport unavailable")
 	}
 
 	if art.BlagoReqID != "" {
-		if err := b.transport.PushPaths(ctx, []string{art.BlagoReqID}); err != nil {
+		if err := transport.PushPaths(ctx, []string{art.BlagoReqID}); err != nil {
 			return nil, err
 		}
 	} else {
@@ -478,7 +487,7 @@ func (b *BlagoBridge) PublishArtifact(ctx context.Context, artifactID string) (*
 			return nil, fmt.Errorf("conveyor: read draft artifact: %w", err)
 		}
 		_, body := parseFrontmatter(raw)
-		if _, err := b.transport.CreateRequirement(ctx, art.ScopeID, art.Title, body); err != nil {
+		if _, err := transport.CreateRequirement(ctx, art.ScopeID, art.Title, body); err != nil {
 			return nil, err
 		}
 	}
@@ -486,6 +495,10 @@ func (b *BlagoBridge) PublishArtifact(ctx context.Context, artifactID string) (*
 	if err := b.store.UpdateArtifactPublishStatus(ctx, art.ID, PublishStatusPublished, art.BlagoReqID); err != nil {
 		return nil, err
 	}
-	_ = b.ScanAndSync(ctx)
+	if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.IsIsolated() {
+		_, _ = b.SyncUserBlago(ctx, acc.UserID)
+	} else {
+		_ = b.ScanAndSync(ctx)
+	}
 	return b.store.GetArtifact(ctx, art.ID)
 }

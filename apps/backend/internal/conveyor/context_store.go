@@ -76,10 +76,32 @@ func (b *BlagoBridge) checkProjectContextACL(aclUser string) error {
 	return nil
 }
 
+func (b *BlagoBridge) projectDirForContext(ctx context.Context, proj *Project) string {
+	if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.SessionStatus == "active" && acc.IsIsolated() {
+		if proj.Slug != "" {
+			candidate := filepath.Join(acc.BlagoDir, proj.Slug)
+			if st, err := os.Stat(candidate); err == nil && st.IsDir() {
+				return candidate
+			}
+		}
+		matches, _ := filepath.Glob(filepath.Join(acc.BlagoDir, proj.BlagoID+"-*"))
+		for _, m := range matches {
+			if st, err := os.Stat(m); err == nil && st.IsDir() {
+				return m
+			}
+		}
+		return filepath.Join(acc.BlagoDir, proj.Slug)
+	}
+	return proj.DirPath
+}
+
 // QueryProjectChat reads project chat messages from <project>/messages/*.md for the last `days` days,
 // optionally filtering lines/blocks by substring `query`. Kept strictly separate from conveyor_artifacts.
 func (b *BlagoBridge) QueryProjectChat(ctx context.Context, projectID string, days int, query string, aclUser string) ([]ChatMessageFile, error) {
 	if err := b.checkProjectContextACL(aclUser); err != nil {
+		return nil, err
+	}
+	if err := b.CheckProjectAccess(ctx, projectID); err != nil {
 		return nil, err
 	}
 	proj, err := b.store.GetProject(ctx, projectID)
@@ -93,7 +115,7 @@ func (b *BlagoBridge) QueryProjectChat(ctx context.Context, projectID string, da
 		days = 90
 	}
 
-	msgDir := filepath.Join(proj.DirPath, "messages")
+	msgDir := filepath.Join(b.projectDirForContext(ctx, proj), "messages")
 	entries, err := os.ReadDir(msgDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -147,12 +169,15 @@ func (b *BlagoBridge) ListProjectMeetings(ctx context.Context, projectID, meetin
 	if err := b.checkProjectContextACL(aclUser); err != nil {
 		return nil, err
 	}
+	if err := b.CheckProjectAccess(ctx, projectID); err != nil {
+		return nil, err
+	}
 	proj, err := b.store.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
 
-	meetDir := filepath.Join(proj.DirPath, "meetings")
+	meetDir := filepath.Join(b.projectDirForContext(ctx, proj), "meetings")
 	entries, err := os.ReadDir(meetDir)
 	if err != nil {
 		if os.IsNotExist(err) {

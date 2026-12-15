@@ -49,6 +49,7 @@ import {
   listDashboardPipelines,
   publishConveyorArtifact,
   syncConveyor,
+  updateBlagoIssueStatus,
   updateComponentRepos,
   updateReleaseStage,
 } from "./api";
@@ -522,7 +523,12 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           </div>
 
           <div className="flex items-center gap-2">
-            <BlagoAccountBadge onError={(m) => setErrorMsg(m)} />
+            <BlagoAccountBadge
+              onError={(m) => setErrorMsg(m)}
+              onAuthChanged={() => {
+                void loadTree();
+              }}
+            />
             <div className="relative w-64">
               <IconSearch className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted-foreground" />
               <input
@@ -773,13 +779,20 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                     className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusBadgeClass(
                       detail.component.status,
                     )}`}
+                    title="Ончейн-статус компонента (меняется через подпись в ЛК Благороста)"
                   >
                     {detail.component.status || "ACTIVE"}
                   </span>
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
-                  <BlagoAccountBadge onError={(m) => setErrorMsg(m)} />
+                  <BlagoAccountBadge
+                    onError={(m) => setErrorMsg(m)}
+                    onAuthChanged={() => {
+                      void loadTree();
+                      if (selectedComponentId) void loadComponent(selectedComponentId);
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={() => setShowReposModal(true)}
@@ -968,14 +981,56 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                       {iss.id}
                                     </td>
                                     <td className="px-3 py-2">{iss.title}</td>
-                                    <td className="whitespace-nowrap px-3 py-2">
-                                      <span
-                                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusBadgeClass(
+                                    <td
+                                      className="whitespace-nowrap px-3 py-2"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <select
+                                        value={iss.status}
+                                        onChange={async (e) => {
+                                          const nextStatus = e.target.value;
+                                          const prevStatus = iss.status;
+                                          setDetail((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  issues: prev.issues.map((item) =>
+                                                    item.id === iss.id ? { ...item, status: nextStatus } : item,
+                                                  ),
+                                                }
+                                              : prev,
+                                          );
+                                          try {
+                                            await updateBlagoIssueStatus(iss.id, nextStatus);
+                                          } catch (err) {
+                                            setDetail((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    issues: prev.issues.map((item) =>
+                                                      item.id === iss.id ? { ...item, status: prevStatus } : item,
+                                                    ),
+                                                  }
+                                                : prev,
+                                            );
+                                            setErrorMsg(
+                                              err instanceof Error ? err.message : "Не удалось обновить статус задачи",
+                                            );
+                                          }
+                                        }}
+                                        className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-medium focus:outline-none ${statusBadgeClass(
                                           iss.status,
                                         )}`}
+                                        title="Сменить статус задачи в Благоросте"
                                       >
-                                        {iss.status}
-                                      </span>
+                                        {["BACKLOG", "TODO", "IN_PROGRESS", "ON_REVIEW", "DONE", "CANCELLED"].map(
+                                          (st) => (
+                                            <option key={st} value={st} className="bg-background text-foreground">
+                                              {st}
+                                            </option>
+                                          ),
+                                        )}
+                                      </select>
                                     </td>
                                     <td
                                       className="whitespace-nowrap px-3 py-2"
