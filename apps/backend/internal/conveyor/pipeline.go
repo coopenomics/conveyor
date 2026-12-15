@@ -305,10 +305,10 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 }
 
 // ValidatePipelineTransition enforces the strict delivery order after entering `dev`.
-func ValidatePipelineTransition(from, to PipelineStage, docsRequired bool) error {
+func ValidatePipelineTransition(from, to PipelineStage, docsRequired, blackboxRequired bool) error {
 	if from == to {
 		if from == PipeAudit || from == PipeCI {
-			return nil // re-run CI or re-audit round is explicitly allowed
+			return nil // re-run Blackbox or re-audit round is explicitly allowed
 		}
 		return fmt.Errorf("конвейер уже находится на этапе %q", to)
 	}
@@ -318,7 +318,10 @@ func ValidatePipelineTransition(from, to PipelineStage, docsRequired bool) error
 			return nil
 		}
 	case PipeDev:
-		if to == PipeCI {
+		if to == PipeCI && blackboxRequired {
+			return nil
+		}
+		if to == PipeAudit && !blackboxRequired {
 			return nil
 		}
 	case PipeCI:
@@ -423,7 +426,7 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidatePipelineTransition(p.Stage, req.TargetStage, p.DocsRequired); err != nil {
+	if err := ValidatePipelineTransition(p.Stage, req.TargetStage, p.DocsRequired, p.BlackboxRequired); err != nil {
 		return nil, err
 	}
 	if (req.TargetStage == PipeCI || req.TargetStage == PipeAudit) && len(p.PRs) == 0 {
@@ -507,7 +510,7 @@ func (b *BlagoBridge) RequestPipelineTransition(ctx context.Context, componentID
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidatePipelineTransition(p.Stage, target, p.DocsRequired); err != nil {
+	if err := ValidatePipelineTransition(p.Stage, target, p.DocsRequired, p.BlackboxRequired); err != nil {
 		return nil, err
 	}
 	p.GateStatus = GateWaitingApproval
@@ -630,20 +633,16 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 	var title, prompt, preferredRole string
 	switch stage {
 	case PipeCI:
-		title = fmt.Sprintf("[CI / Тесты · #%s] %s", comp.BlagoID, comp.Title)
+		title = fmt.Sprintf("[Blackbox · #%s] %s", comp.BlagoID, comp.Title)
 		preferredRole = "релиз"
-		bbRule := "Blackbox-проверка выключена для этого компонента — проверь быстрые CI-чеки на привязанных PR (`gh pr checks`)."
-		if p.BlackboxRequired {
-			bbRule = "Blackbox-проверка **включена**: помимо `gh pr checks`, запусти и доведи до зелёного внешний workflow `blackbox.yaml` на ветке PR (`gh workflow run blackbox.yaml --ref <ветка>`), используя правила разбора из скилла `night-blackbox`."
-		}
 		prompt = fmt.Sprintf(
-			"Автоматический этап конвейера: **CI / Тесты** для компонента **#%s %s**.\n\n%s\n\n"+
+			"Автоматический этап конвейера: **Blackbox** для компонента **#%s %s**.\n\n%s\n\n"+
 				"1. **Гейт входа:** проверь список PR через MCP `blago_get_pipeline_state`. Если привязанных PR нет — остановись и вызови `blago_request_stage_transition` с `target_stage: \"dev\"`.\n"+
-				"2. %s\n"+
-				"3. **Что чинишь сам:** отставшие автотесты (включая тесты в `mono`), ошибки линта, тайпчека и сборки. Пушь фиксы в ветку PR (или fix-PR через `blago_attach_pr` с `kind: \"fix\"`) и перезапускай CI.\n"+
-				"4. **Когда возвращаешь в Дев:** если сломана бизнес-логика продукта, есть спорное решение или CI упал 2 раза подряд на одной ошибке — остановись и вызови `blago_request_stage_transition` с `target_stage: \"dev\"` и подробным отчётом Мастеру.\n"+
+				"2. **Только удалённые раннеры:** локальные тяжёлые сборки и тесты на дев-сервере НЕ запускай. Запусти и доведи до зелёного внешний workflow `blackbox.yaml` на ветке PR (`gh workflow run blackbox.yaml --ref <ветка>` или через ветку `ci/tests`), используя правила разбора из скилла `night-blackbox`.\n"+
+				"3. **Что чинишь сам:** отставшие автотесты (включая тесты в `mono`), ошибки линта, тайпчека и сборки. Пушь фиксы в ветку PR (или fix-PR через `blago_attach_pr` с `kind: \"fix\"`) и перезапускай workflow.\n"+
+				"4. **Когда возвращаешь в Дев:** если сломана бизнес-логика продукта, есть спорное решение или Blackbox упал 2 раза подряд на одной ошибке — остановись и вызови `blago_request_stage_transition` с `target_stage: \"dev\"` и подробным отчётом Мастеру.\n"+
 				"5. Когда все проверки зелёные — вызови `blago_request_stage_transition` с `target_stage: \"audit\"`.",
-			comp.BlagoID, comp.Title, prListText, bbRule,
+			comp.BlagoID, comp.Title, prListText,
 		)
 	case PipeAudit:
 		title = fmt.Sprintf("[Аудит #%d · #%s] %s", p.AuditRound, comp.BlagoID, comp.Title)

@@ -361,9 +361,9 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 			"1. У тебя подключён встроенный MCP-сервер `blago` (`/mcp/blago`): используй `blago_get_component`, `blago_search_artifacts`, `blago_read_artifact`, `blago_save_artifact`, `blago_query_project_chat`, `blago_list_project_meetings`.\n"+
 			"2. Для управления релизами и задачами вызывай `blago_create_release`, `blago_create_issue_in_release`, `blago_advance_release_stage`, `blago_launch_issue`.\n"+
 			"3. Поддерживай методологию BMAD (`bmad-create-prd`, `bmad-create-architecture`, `bmad-create-ux-design`, `bmad-create-epics-and-stories`, `doc-shoot`). Любая фаза опциональна — действуй по запросу Мастера.\n"+
-			"4. **Жёсткое правило стендов:** работай прямо на поднятых дев-стендах. Не поднимай дубли Docker-стеков в изолированных worktree.\n"+
-			"5. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`.\n"+
-			"6. **Жёсткое правило PR перед CI и Аудитом:** перед переходом с этапа «Дев» на этап «CI / Тесты» создай релизный PR в репозитории компонента и привяжи его URL через MCP `blago_attach_pr` (`kind: \"release\"`). Без привязанного PR переход на CI заблокирован.",
+			"4. **Жёсткое правило стендов и сборок:** работай прямо на поднятых дев-стендах (не поднимай дубли Docker-стеков). Тяжёлые сборки и тесты локально на дев-сервере НЕ запускай — отделяем машину разработки от раннеров.\n"+
+			"5. **Стандарт веток, PR и CI:** все изменения веди в отдельной ветке (не пушь напрямую в `main`/`dev`). Пушь ветку на удалённый репозиторий, открывай PR, привязывай его через MCP `blago_attach_pr` (`kind: \"release\"`) и доводи быстрые CI-чеки на раннерах GitHub Actions (`gh pr checks` / ветка `ci/tests`) до зелёного. Если в репозитории ещё нет CI workflow — организуй его по стандарту `mono`.\n"+
+			"6. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`. Без привязанного PR переход с этапа «Дев» дальше заблокирован.",
 		comp.BlagoID, comp.Title, comp.ProjectBlagoID, comp.Description,
 	)
 

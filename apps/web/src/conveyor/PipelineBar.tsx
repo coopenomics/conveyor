@@ -28,7 +28,7 @@ import {
 export const PIPELINE_STEPS: { id: PipelineStage; label: string; short: string }[] = [
   { id: "prep", label: "Проектирование", short: "Проект." },
   { id: "dev", label: "Производство (Дев)", short: "Дев" },
-  { id: "ci", label: "CI / Тесты", short: "CI" },
+  { id: "ci", label: "Blackbox", short: "Blackbox" },
   { id: "audit", label: "Аудит и правки", short: "Аудит" },
   { id: "docs", label: "Документация", short: "Доки" },
   { id: "testnet", label: "Тестнет", short: "Тестнет" },
@@ -73,7 +73,9 @@ export function MiniPipelineProgress({ pipeline }: { pipeline: ConveyorPipeline 
       </div>
       <div className="mt-1.5 flex items-center justify-between text-[10px] text-muted-foreground">
         {PIPELINE_STEPS.map((st, idx) => {
-          const isSkipped = st.id === "docs" && !pipeline.docs_required;
+          const isSkipped =
+            (st.id === "docs" && !pipeline.docs_required) ||
+            (st.id === "ci" && !(pipeline.blackbox_required ?? true));
           const isCurrent = idx === currentIdx;
           const isPassed = idx < currentIdx && !isSkipped;
           return (
@@ -123,6 +125,7 @@ export function PipelineBar({
     PIPELINE_STEPS.findIndex((s) => s.id === pipeline.stage),
   );
   const pct = Math.round((currentIdx / (PIPELINE_STEPS.length - 1)) * 100);
+  const nextStageAfterDev: PipelineStage = (pipeline.blackbox_required ?? true) ? "ci" : "audit";
   const nextStageAfterAudit: PipelineStage = pipeline.docs_required ? "docs" : "testnet";
   const prepDoneCount = PREP_ITEMS.filter((i) => pipeline[i.key] === "done").length;
 
@@ -252,7 +255,9 @@ export function PipelineBar({
           </div>
           <div className="mt-1.5 flex items-center justify-between gap-1">
             {PIPELINE_STEPS.map((st, idx) => {
-              const isSkipped = st.id === "docs" && !pipeline.docs_required;
+              const isSkipped =
+                (st.id === "docs" && !pipeline.docs_required) ||
+                (st.id === "ci" && !(pipeline.blackbox_required ?? true));
               const isCurrent = idx === currentIdx;
               const isPassed = idx < currentIdx && !isSkipped;
               return (
@@ -391,11 +396,17 @@ export function PipelineBar({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleTransition("ci", true, "Отправлено в CI / Тесты")}
+              onClick={() =>
+                void handleTransition(
+                  nextStageAfterDev,
+                  true,
+                  nextStageAfterDev === "ci" ? "Отправлено на Blackbox" : "Отправлено на аудит",
+                )
+              }
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
               <IconArrowRight className="h-3.5 w-3.5" />
-              <span>В CI / Тесты</span>
+              <span>{nextStageAfterDev === "ci" ? "На Blackbox" : "На Аудит"}</span>
             </button>
           )}
 
@@ -404,8 +415,8 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("ci", true, "Повторный запуск CI")}
-                title="Перезапустить этап CI / Тесты"
+                onClick={() => void handleTransition("ci", true, "Повторный запуск Blackbox")}
+                title="Перезапустить этап Blackbox"
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
               >
                 <IconRefresh className="h-3.5 w-3.5" />
@@ -413,7 +424,7 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("dev", false, "Возврат из CI в Дев")}
+                onClick={() => void handleTransition("dev", false, "Возврат с Blackbox в Дев")}
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
               >
                 <IconArrowBackUp className="h-3.5 w-3.5" />
@@ -422,7 +433,7 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("audit", true, "CI зелёный — передано на аудит")}
+                onClick={() => void handleTransition("audit", true, "Blackbox зелёный — передано на аудит")}
                 className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
               >
                 <IconArrowRight className="h-3.5 w-3.5" />
@@ -587,14 +598,14 @@ export function PipelineBar({
             })}
           </div>
           <div className="flex items-center gap-3">
-            <label className="flex cursor-pointer items-center gap-1.5" title="Запускать полный внешний Blackbox workflow на этапе CI / Тесты">
+            <label className="flex cursor-pointer items-center gap-1.5" title="Включить отдельный этап внешнего Blackbox workflow после Дев">
               <input
                 type="checkbox"
                 checked={pipeline.blackbox_required ?? true}
                 disabled={busy}
                 onChange={() => void handleToggleBlackbox()}
               />
-              <span>Blackbox CI</span>
+              <span>Blackbox обязателен</span>
             </label>
             <label className="flex cursor-pointer items-center gap-1.5">
               <input
