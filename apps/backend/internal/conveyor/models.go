@@ -162,6 +162,7 @@ type BlagoSnapshot struct {
 type SyncStatus struct {
 	Enabled         bool   `json:"enabled"`
 	BlagoDir        string `json:"blago_dir"`
+	BlagoUser       string `json:"blago_user,omitempty"`
 	WatcherActive   bool   `json:"watcher_active"`
 	LastSyncAt      string `json:"last_sync_at"`
 	LastPullAt      string `json:"last_pull_at"`

@@ -7,6 +7,7 @@ export type PublishStatus = "draft_local" | "pending_approval" | "published";
 export interface SyncStatus {
   enabled: boolean;
   blago_dir: string;
+  blago_user?: string;
   watcher_active: boolean;
   last_sync_at: string;
   last_pull_at: string;
@@ -306,14 +307,54 @@ export function launchComponentOrchestrator(
   return postJson<LaunchResult>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/orchestrator`, payload);
 }
 
+export interface MasterTimeLog {
+  id: string;
+  component_blago_id: string;
+  user_id: string;
+  blago_issue_id: string;
+  started_at: string;
+  stopped_at: string;
+  minutes: number;
+  note: string;
+  synced_to_blago: boolean;
+}
+
+export interface MasterTimeSummary {
+  component_blago_id: string;
+  master_time_issue_id: string;
+  active_log: MasterTimeLog | null;
+  total_minutes: number;
+  logs: MasterTimeLog[];
+}
+
 export function launchBMADPhase(
   componentId: string,
   payload: {
-    phase: "prd" | "arch" | "ux" | "epics" | "docs";
+    phase: "prd" | "arch" | "ux" | "epics" | "audit" | "docs";
     workspace_id?: string;
     agent_profile_id?: string;
     workflow_id?: string;
   },
 ) {
   return postJson<LaunchResult>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/bmad-phase`, payload);
+}
+
+export function getMasterTime(componentId: string) {
+  return fetchJson<MasterTimeSummary>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time`, {
+    cache: "no-store",
+  });
+}
+
+export function startMasterTime(componentId: string) {
+  return postJson<{ entry: MasterTimeLog; summary: MasterTimeSummary }>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time/start`,
+    {},
+  );
+}
+
+export function stopMasterTime(componentId: string, note = "", minutes = 0) {
+  return postJson<MasterTimeSummary>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time/stop`,
+    { note, minutes },
+  );
 }

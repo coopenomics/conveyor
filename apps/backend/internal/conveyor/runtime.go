@@ -413,6 +413,7 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 		"arch":  {"Архитектура", "bmad-create-architecture", "Спроектируй техническую архитектуру на основе PRD и сохрани через `blago_save_artifact` (scope=component, kind=arch)."},
 		"ux":    {"UX-дизайн", "bmad-create-ux-design", "Подготовь UX-спецификацию и сохрани через `blago_save_artifact` (scope=component, kind=ux)."},
 		"epics": {"Эпики и задачи", "bmad-create-epics-and-stories", "Декомпозируй PRD и архитектуру на эпики и создай задачи в Благоросте через `blago_create_issue_in_release`."},
+		"audit": {"Аудит и правки", "bmad-code-review", "Проведи аудит кода и пограничных случаев перед релизом (скиллы `bmad-code-review` и `bmad-review-edge-case-hunter`), зафиксируй дефекты и внеси правки."},
 		"docs":  {"Документация", "doc-shoot", "Сними актуальные скриншоты и обнови пользовательскую документацию для компонента."},
 	}
 	spec, ok := phaseTitles[strings.ToLower(strings.TrimSpace(phase))]

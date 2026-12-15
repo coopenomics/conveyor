@@ -268,6 +268,58 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		c.JSON(http.StatusOK, res)
 	})
 
+	g.GET("/components/:id/time", func(c *gin.Context) {
+		id := c.Param("id")
+		summary, err := bridge.GetMasterTimeSummary(c.Request.Context(), id)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, summary)
+	})
+
+	g.POST("/components/:id/time/start", func(c *gin.Context) {
+		id := c.Param("id")
+		var body struct {
+			UserID string `json:"user_id"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		entry, err := bridge.StartMasterTimer(c.Request.Context(), id, body.UserID)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		summary, _ := bridge.GetMasterTimeSummary(c.Request.Context(), id)
+		c.JSON(http.StatusOK, gin.H{"entry": entry, "summary": summary})
+	})
+
+	g.POST("/components/:id/time/stop", func(c *gin.Context) {
+		id := c.Param("id")
+		var body struct {
+			Note    string `json:"note"`
+			Minutes int    `json:"minutes"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		summary, err := bridge.StopMasterTimer(c.Request.Context(), id, body.Note, body.Minutes)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, summary)
+	})
+
 	g.PATCH("/components/:id/repos", func(c *gin.Context) {
 		id := c.Param("id")
 		var body struct {

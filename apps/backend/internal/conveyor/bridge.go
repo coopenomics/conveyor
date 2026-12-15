@@ -118,6 +118,7 @@ func (b *BlagoBridge) Status() SyncStatus {
 	st := SyncStatus{
 		Enabled:       b.cfg.BlagoDir != "",
 		BlagoDir:      b.cfg.BlagoDir,
+		BlagoUser:     b.blagoActiveUsername(),
 		WatcherActive: b.watcherActive,
 		LastError:     b.lastError,
 	}

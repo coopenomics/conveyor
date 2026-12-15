@@ -509,3 +509,40 @@ func (s *Store) ListMasterTimeLogs(ctx context.Context, componentBlagoID string)
 	}
 	return logs, nil
 }
+
+// GetActiveMasterTimeLog returns the currently running timer for a component, if any.
+func (s *Store) GetActiveMasterTimeLog(ctx context.Context, componentBlagoID string) (*MasterTimeLog, error) {
+	var entry MasterTimeLog
+	err := s.reader.GetContext(ctx, &entry, `
+		SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
+		FROM conveyor_master_time_logs
+		WHERE component_blago_id = ? AND stopped_at = ''
+		ORDER BY started_at DESC
+		LIMIT 1
+	`, componentBlagoID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+// FinishMasterTimeLog completes a Master time session and stores its Blagorost sync state.
+func (s *Store) FinishMasterTimeLog(ctx context.Context, id, blagoIssueID, stoppedAt string, minutes int, note string, synced bool) error {
+	syncedInt := 0
+	if synced {
+		syncedInt = 1
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		UPDATE conveyor_master_time_logs
+		SET blago_issue_id = CASE WHEN ? != '' THEN ? ELSE blago_issue_id END,
+		    stopped_at = ?,
+		    minutes = ?,
+		    note = ?,
+		    synced_to_blago = ?
+		WHERE id = ?
+	`, blagoIssueID, blagoIssueID, stoppedAt, minutes, note, syncedInt, id)
+	return err
+}
