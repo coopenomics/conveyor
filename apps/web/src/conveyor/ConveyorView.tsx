@@ -54,7 +54,8 @@ import {
 } from "./api";
 import { ConveyorMarkdown } from "./ConveyorMarkdown";
 import { MasterTimeWidget } from "./MasterTimeWidget";
-import { PipelineBar, stageLabel } from "./PipelineBar";
+import { MiniPipelineProgress, PipelineBar, stageLabel } from "./PipelineBar";
+import { TaskDetailRoute } from "../task-detail-route";
 
 type ComponentTab = "releases" | "artifacts" | "context" | "orchestrator";
 
@@ -120,6 +121,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const [orchProfileId, setOrchProfileId] = useState("");
   const [orchBusy, setOrchBusy] = useState(false);
   const [savingRepos, setSavingRepos] = useState(false);
+  const [showReposModal, setShowReposModal] = useState(false);
 
   // Artifact viewer & creator state
   const [selectedArtifact, setSelectedArtifact] = useState<ConveyorArtifact | null>(null);
@@ -401,7 +403,14 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
         agent_profile_id: orchProfileId || undefined,
         workflow_id: launchWorkflowId || undefined,
       });
-      router.push(res.url);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              component: { ...prev.component, coordinator_id: res.task_id },
+            }
+          : prev,
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить Агента-оркестратора");
     } finally {
@@ -601,11 +610,16 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                             {isWaiting && p.pending_summary && (
                               <p className="mt-2 text-xs text-amber-500">{p.pending_summary}</p>
                             )}
+                            <div className="mt-3">
+                              <MiniPipelineProgress pipeline={p} />
+                            </div>
                           </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-xs">
                             <span className="text-[11px] text-muted-foreground">
-                              {p.audit_round > 0 ? `Аудит: раунд ${p.audit_round}` : "В потоке"}
+                              {p.audit_round > 0
+                                ? `Аудит: раунд ${p.audit_round}`
+                                : `PR: ${p.prs?.length ?? 0}`}
                             </span>
                             <div className="flex items-center gap-2">
                               {isWaiting && (
@@ -730,41 +744,43 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           </div>
         ) : (
           <>
-            {/* Component header */}
-            <header className="border-b border-border bg-card/30 px-6 py-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <button
-                      type="button"
-                      onClick={() => router.push("/conveyor")}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground hover:border-primary hover:text-primary"
-                    >
-                      <IconArrowLeft className="h-3.5 w-3.5" />
-                      <span>Все проекты</span>
-                    </button>
-                    <span>{parentProject?.title ?? `Проект #${detail.component.project_blago_id}`}</span>
-                    <span>/</span>
-                    <span className="font-mono">Компонент #{detail.component.blago_id}</span>
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-2.5">
-                    <h1 className="truncate text-lg font-semibold">{detail.component.title}</h1>
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(
-                        detail.component.status,
-                      )}`}
-                    >
-                      {detail.component.status || "ACTIVE"}
-                    </span>
-                  </div>
-                  {detail.component.description && (
-                    <p className="mt-1.5 line-clamp-2 text-xs text-muted-foreground">
-                      {detail.component.description}
-                    </p>
-                  )}
+            {/* Component header (clean & compact) */}
+            <header className="border-b border-border bg-card/30 px-5 pt-3 pb-0">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => router.push("/conveyor")}
+                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground hover:border-primary hover:text-primary"
+                  >
+                    <IconArrowLeft className="h-3.5 w-3.5" />
+                    <span>Проекты</span>
+                  </button>
+                  <span className="text-xs text-muted-foreground">
+                    {parentProject?.title ?? `Проект #${detail.component.project_blago_id}`} /
+                  </span>
+                  <h1 className="truncate text-sm font-semibold">
+                    <span className="mr-1 font-mono text-xs text-primary">#{detail.component.blago_id}</span>
+                    {detail.component.title}
+                  </h1>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusBadgeClass(
+                      detail.component.status,
+                    )}`}
+                  >
+                    {detail.component.status || "ACTIVE"}
+                  </span>
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowReposModal(true)}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground hover:border-primary hover:text-foreground"
+                  >
+                    <IconGitBranch className="h-3.5 w-3.5" />
+                    <span>Репозитории ({detail.component.repo_ids?.length ?? 0})</span>
+                  </button>
                   <MasterTimeWidget componentId={detail.component.blago_id} onError={(m) => setErrorMsg(m)} />
                   <button
                     type="button"
@@ -779,7 +795,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
               </div>
 
               {/* Tabs — Orchestrator first */}
-              <div className="mt-4 -mb-4 flex flex-wrap gap-1 border-b border-border/60">
+              <div className="mt-2.5 flex flex-wrap gap-1">
                 {(
                   [
                     { id: "orchestrator", label: "Агент-оркестратор", icon: IconRobot },
@@ -820,7 +836,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
             )}
 
             {/* Tab content */}
-            <div className="flex-1 overflow-y-auto p-5">
+            <div className={`min-h-0 flex-1 ${activeTab === "orchestrator" ? "flex flex-col overflow-hidden" : "overflow-y-auto p-5"}`}>
               {activeTab === "releases" && (
                 <div className="flex flex-col gap-6">
                   {/* Releases section */}
@@ -1318,99 +1334,122 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
               )}
 
               {activeTab === "orchestrator" && (
-                <div className="flex w-full flex-col gap-5">
-                  {/* Component Orchestrator card */}
-                  <div className="rounded-lg border border-border bg-card p-5">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
+                detail.component.coordinator_id ? (
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                    <TaskDetailRoute
+                      key={detail.component.coordinator_id}
+                      taskId={detail.component.coordinator_id}
+                      simple="1"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex flex-1 items-center justify-center p-6">
+                    <div className="flex max-w-md flex-col items-center gap-4 rounded-xl border border-border bg-card p-6 text-center">
+                      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary">
+                        <IconRobot className="h-6 w-6" />
+                      </div>
                       <div>
-                        <div className="flex items-center gap-2 text-sm font-semibold">
-                          <IconRobot className="h-4 w-4 text-primary" />
-                          <span>Агент-оркестратор компонента #{detail.component.blago_id}</span>
-                        </div>
+                        <h2 className="text-sm font-semibold">Агент-оркестратор компонента #{detail.component.blago_id}</h2>
                         <p className="mt-1 text-xs text-muted-foreground">
-                          Оркестратор видит текущий этап конвейера сверху через MCP `blago_get_pipeline_state`,
-                          управляет задачами в `TASKS` и запрашивает твоё одобрение на переходах через
-                          `blago_request_stage_transition`.
+                          Чат с оркестратором откроется прямо здесь. Он видит этап конвейера, артефакты, чаты и
+                          управляет задачами компонента через MCP `/mcp/blago`.
                         </p>
                       </div>
+                      {catalog && catalog.agent_profiles.length > 0 && (
+                        <div className="flex w-full items-center gap-2 text-xs">
+                          <label className="shrink-0 text-muted-foreground">Профиль:</label>
+                          <select
+                            value={orchProfileId}
+                            onChange={(e) => setOrchProfileId(e.target.value)}
+                            className="flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                          >
+                            {catalog.agent_profiles.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} {p.model ? `(${p.model})` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                       <button
                         type="button"
                         disabled={orchBusy}
                         onClick={() => void handleLaunchOrchestrator()}
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                       >
-                        <IconRobot className="h-3.5 w-3.5" />
-                        <span>
-                          {detail.component.coordinator_id
-                            ? "Открыть чат Оркестратора"
-                            : orchBusy
-                              ? "Запуск..."
-                              : "Запустить Оркестратора"}
-                        </span>
+                        <IconRobot className="h-4 w-4" />
+                        <span>{orchBusy ? "Запуск Оркестратора..." : "Запустить Агента-оркестратора"}</span>
                       </button>
                     </div>
-
-                    {catalog && catalog.agent_profiles.length > 0 && (
-                      <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border/60 pt-3 text-xs">
-                        <label className="text-muted-foreground">Профиль агента:</label>
-                        <select
-                          value={orchProfileId}
-                          onChange={(e) => setOrchProfileId(e.target.value)}
-                          className="rounded border border-border bg-background px-2.5 py-1 text-xs"
-                        >
-                          {catalog.agent_profiles.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name} {p.model ? `(${p.model})` : ""}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
                   </div>
-
-                  {/* Component Repositories binding */}
-                  <div className="rounded-lg border border-border bg-card p-5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-sm font-semibold">
-                        <IconGitBranch className="h-4 w-4 text-primary" />
-                        <span>Привязанные репозитории компонента ({detail.component.repo_ids?.length ?? 0})</span>
-                      </div>
-                      {savingRepos && <span className="text-xs text-muted-foreground">Сохранение...</span>}
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Выбранные репозитории автоматически подставляются при запуске Оркестратора, задач и автоматизаций
-                      этапов конвейера (Аудит, Документация, Тестнет, Прод).
-                    </p>
-                    <div className="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
-                      {(catalog?.repositories ?? []).map((repo) => {
-                        const checked = detail.component.repo_ids?.includes(repo.id) ?? false;
-                        return (
-                          <label
-                            key={repo.id}
-                            className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
-                              checked
-                                ? "border-primary bg-primary/10 font-medium text-primary"
-                                : "border-border bg-background text-muted-foreground hover:bg-muted/40"
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={savingRepos}
-                              onChange={() => void handleToggleComponentRepo(repo.id)}
-                            />
-                            <span className="truncate">{repo.name}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
+                )
               )}
             </div>
           </>
         )}
       </main>
+
+      {/* Modal: Component Repositories */}
+      {showReposModal && detail && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setShowReposModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-lg border border-border bg-card p-5 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <IconGitBranch className="h-4 w-4 text-primary" />
+                <span>Репозитории компонента #{detail.component.blago_id}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReposModal(false)}
+                className="rounded p-1 text-muted-foreground hover:bg-muted"
+              >
+                <IconX className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-3 text-xs text-muted-foreground">
+              Выбранные репозитории автоматически подставляются при запуске Оркестратора, задач и автоматизаций этапов.
+            </p>
+            <div className="grid max-h-72 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
+              {(catalog?.repositories ?? []).map((repo) => {
+                const checked = detail.component.repo_ids?.includes(repo.id) ?? false;
+                return (
+                  <label
+                    key={repo.id}
+                    className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+                      checked
+                        ? "border-primary bg-primary/10 font-medium text-primary"
+                        : "border-border bg-background text-muted-foreground hover:bg-muted/40"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={savingRepos}
+                      onChange={() => void handleToggleComponentRepo(repo.id)}
+                    />
+                    <span className="truncate">{repo.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowReposModal(false)}
+                className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
+              >
+                Готово
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal: Launch Blagorost Issue in BLAGODEV (TASKS) */}
       {launchModalIssue && detail && (
