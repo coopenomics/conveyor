@@ -49,7 +49,7 @@ jobs:
         working-directory: apps/backend
         run: |
           set -euo pipefail
-          VERSION="conveyor-$(git rev-parse --short HEAD)"
+          VERSION="v0.109.0-conveyor.$(git rev-parse --short HEAD)"
           COMMIT="$(git rev-parse HEAD)"
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}"
@@ -61,7 +61,7 @@ jobs:
       - name: Package linux/amd64 bundle
         run: |
           set -euo pipefail
-          VERSION="conveyor-$(git rev-parse --short HEAD)"
+          VERSION="v0.109.0-conveyor.$(git rev-parse --short HEAD)"
           COMMIT="$(git rev-parse HEAD)"
           mkdir -p dist/conveyor/bin
           cp apps/backend/bin/kandev dist/conveyor/bin/kandev
