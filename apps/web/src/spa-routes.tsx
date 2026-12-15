@@ -390,7 +390,11 @@ function useTasksBootPage(route: SpaRoute, tasksPage: BootRouteData["tasksPage"]
   return bootPage.current;
 }
 
-const AUTH_ROUTE_KINDS = new Set(["login", "setup", "invite"]);
+function isAuthRoute(
+  route: SpaRoute,
+): route is Extract<SpaRoute, { kind: "login" | "setup" | "invite" }> {
+  return route.kind === "login" || route.kind === "setup" || route.kind === "invite";
+}
 
 function StandardSpaRoutes({
   route,
@@ -406,7 +410,7 @@ function StandardSpaRoutes({
   // Reaching /login, /setup, or /invite here means the pre-auth gate in
   // main.tsx already decided the app shell should render (authenticated, or
   // auth disabled) — those paths are stale, so bounce to the kanban home.
-  if (AUTH_ROUTE_KINDS.has(route.kind)) {
+  if (isAuthRoute(route)) {
     return <AuthRouteRedirect />;
   }
   if (route.kind === "conveyor") {

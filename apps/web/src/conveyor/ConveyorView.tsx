@@ -512,16 +512,17 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return projects;
-    return projects
-      .map((p) => {
-        const projMatch = p.title.toLowerCase().includes(q) || p.blago_id.includes(q);
-        const comps = (p.components ?? []).filter(
-          (c) => projMatch || c.title.toLowerCase().includes(q) || c.blago_id.includes(q),
-        );
-        if (!projMatch && comps.length === 0) return null;
-        return { ...p, components: comps };
-      })
-      .filter((p): p is ConveyorProject => p !== null);
+    const matched: ConveyorProject[] = [];
+    for (const p of projects) {
+      const projMatch = p.title.toLowerCase().includes(q) || p.blago_id.includes(q);
+      const comps = (p.components ?? []).filter(
+        (c) => projMatch || c.title.toLowerCase().includes(q) || c.blago_id.includes(q),
+      );
+      if (projMatch || comps.length > 0) {
+        matched.push({ ...p, components: comps });
+      }
+    }
+    return matched;
   }, [projects, search]);
 
   const parentProject = useMemo(
