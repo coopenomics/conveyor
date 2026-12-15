@@ -16,7 +16,9 @@ import {
 } from "@/lib/layout/app-sidebar-geometry";
 import { APP_SIDEBAR_SECTION_IDS } from "./app-sidebar-constants";
 import { PluginNavItems } from "@/components/plugins/plugin-nav-items";
+import { IconStack2 } from "@tabler/icons-react";
 import { AppSidebarFooter } from "./app-sidebar-footer";
+import { AppSidebarNavItem } from "./app-sidebar-nav-item";
 import { AppSidebarHeader } from "./app-sidebar-header";
 import { AppSidebarPrimaryNav } from "./app-sidebar-primary-nav";
 import { AppSidebarResizeHandle } from "./app-sidebar-resize-handle";
@@ -86,6 +88,14 @@ function AppSidebarModeNav({ collapsed, inOffice }: { collapsed: boolean; inOffi
       )}
       data-testid="app-sidebar-scroll"
     >
+      <div className="px-2 pt-1">
+        <AppSidebarNavItem
+          icon={IconStack2}
+          label="Конвейер"
+          href="/conveyor"
+          collapsed={collapsed}
+        />
+      </div>
       {hasSavedSidebarLayout ? (
         <SidebarLayoutNavigation key={workspaceId} collapsed={collapsed} inOffice={inOffice} />
       ) : (
