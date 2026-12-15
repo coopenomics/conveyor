@@ -61,14 +61,8 @@ class ClaudeCodeReviewWorkflowContractTest(unittest.TestCase):
     def test_review_workflow_limits_automatic_triggers(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
 
-        self.assertEqual(
-            ["opened", "synchronize"],
-            activity_types(workflow, "pull_request"),
-        )
-        self.assertEqual(
-            ["opened", "labeled"],
-            activity_types(workflow, "pull_request_target"),
-        )
+        trigger_section = workflow.partition("on:\n")[2].partition("\nconcurrency:")[0]
+        self.assertEqual(trigger_section.strip(), "workflow_dispatch:")
         self.assertNotIn("  strip-safe-to-review:", workflow)
         self.assertEqual(workflow.count("persist-credentials: false"), 2)
 
@@ -172,7 +166,8 @@ class ClaudeCodeReviewWorkflowContractTest(unittest.TestCase):
     def test_manual_claude_mention_can_request_another_review(self) -> None:
         workflow = MENTION_WORKFLOW.read_text(encoding="utf-8")
 
-        self.assertIn("issue_comment:\n    types: [created]", workflow)
+        trigger_section = workflow.partition("on:\n")[2].partition("\njobs:")[0]
+        self.assertEqual(trigger_section.strip(), "workflow_dispatch:")
         self.assertIn(
             "contains(github.event.comment.body, '@claude')",
             workflow,
