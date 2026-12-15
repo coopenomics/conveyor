@@ -14,9 +14,11 @@ import {
   IconRocket,
   IconSearch,
   IconStack2,
+  IconX,
 } from "@tabler/icons-react";
 import { useRouter } from "@/lib/routing/client-router";
 import {
+  type BlagoIssue,
   type ChatMessageFile,
   type ComponentDetailResponse,
   type ConveyorArtifact,
@@ -25,6 +27,7 @@ import {
   type PublishMode,
   type ReleaseStage,
   type SyncStatus,
+  attachReleaseTask,
   createComponentRelease,
   createConveyorArtifact,
   getArtifactDetail,
@@ -37,6 +40,7 @@ import {
   syncConveyor,
   updateReleaseStage,
 } from "./api";
+import { ConveyorMarkdown } from "./ConveyorMarkdown";
 
 type ComponentTab = "releases" | "artifacts" | "context" | "orchestrator";
 
@@ -50,11 +54,11 @@ const RELEASE_STAGES: { id: ReleaseStage; label: string }[] = [
 ];
 
 const STATUS_BADGE_MAP: Record<string, string> = {
-  DONE: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-  IN_PROGRESS: "bg-blue-500/15 text-blue-400 border-blue-500/30",
-  ON_REVIEW: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-  ACTIVE: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-  PENDING: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+  DONE: "bg-emerald-500/15 text-emerald-500 border-emerald-500/30",
+  IN_PROGRESS: "bg-blue-500/15 text-blue-500 border-blue-500/30",
+  ON_REVIEW: "bg-amber-500/15 text-amber-500 border-amber-500/30",
+  ACTIVE: "bg-emerald-500/15 text-emerald-500 border-emerald-500/30",
+  PENDING: "bg-amber-500/15 text-amber-500 border-amber-500/30",
   BACKLOG: "bg-muted text-muted-foreground border-border",
   TODO: "bg-muted text-muted-foreground border-border",
 };
@@ -63,12 +67,22 @@ function statusBadgeClass(status: string): string {
   return STATUS_BADGE_MAP[status?.toUpperCase()] ?? "bg-muted text-muted-foreground border-border";
 }
 
+function compareDescId(a: string, b: string): number {
+  const na = Number.parseInt(a, 10);
+  const nb = Number.parseInt(b, 10);
+  if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) {
+    return nb - na;
+  }
+  return b.localeCompare(a);
+}
+
 export function ConveyorView({ componentId }: { componentId?: string }) {
   const router = useRouter();
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [projects, setProjects] = useState<ConveyorProject[]>([]);
   const [loadingTree, setLoadingTree] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
 
@@ -76,6 +90,9 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const [detail, setDetail] = useState<ComponentDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [activeTab, setActiveTab] = useState<ComponentTab>("releases");
+
+  // Issue detail drawer/modal
+  const [selectedIssue, setSelectedIssue] = useState<BlagoIssue | null>(null);
 
   // Artifact viewer & creator state
   const [selectedArtifact, setSelectedArtifact] = useState<ConveyorArtifact | null>(null);
@@ -87,8 +104,10 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const [savingArt, setSavingArt] = useState(false);
   const [publishingArtId, setPublishingArtId] = useState<string | null>(null);
 
-  // Release creator state
+  // Release modal state
+  const [showReleaseModal, setShowReleaseModal] = useState(false);
   const [newReleaseName, setNewReleaseName] = useState("");
+  const [newReleaseIssues, setNewReleaseIssues] = useState<string[]>([]);
   const [creatingRelease, setCreatingRelease] = useState(false);
 
   // Context (chat + meetings) state
@@ -104,12 +123,16 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
     try {
       const [st, pr] = await Promise.all([getConveyorStatus(), listConveyorProjects()]);
       setStatus(st);
-      setProjects(pr.projects ?? []);
+      const sortedProjects = (pr.projects ?? []).map((p) => ({
+        ...p,
+        components: [...(p.components ?? [])].sort((a, b) => compareDescId(a.blago_id, b.blago_id)),
+      }));
+      setProjects(sortedProjects);
 
       setExpandedProjects((prev) => {
         if (Object.keys(prev).length > 0) return prev;
         const next: Record<string, boolean> = {};
-        for (const p of pr.projects ?? []) {
+        for (const p of sortedProjects) {
           if ((p.components?.length ?? 0) > 0) {
             next[p.blago_id] = p.blago_id === "7" || p.components?.some((c) => c.blago_id === componentId) === true;
           }
@@ -118,12 +141,14 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
       });
 
       if (!selectedCompId && !componentId) {
-        const comp79 = pr.projects?.flatMap((p) => p.components ?? []).find((c) => c.blago_id === "79");
-        const firstComp = comp79 ?? pr.projects?.flatMap((p) => p.components ?? [])[0];
+        const comp79 = sortedProjects.flatMap((p) => p.components ?? []).find((c) => c.blago_id === "79");
+        const firstComp = comp79 ?? sortedProjects.flatMap((p) => p.components ?? [])[0];
         if (firstComp) {
           setSelectedCompId(firstComp.blago_id);
         }
       }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось загрузить проекты Благороста");
     } finally {
       setLoadingTree(false);
     }
@@ -144,9 +169,12 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
     setLoadingDetail(true);
     setSelectedArtifact(null);
     setSelectedMeeting(null);
+    setSelectedIssue(null);
     try {
       const data = await getComponentDetail(compId);
       setDetail(data);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось загрузить компонент");
     } finally {
       setLoadingDetail(false);
     }
@@ -169,6 +197,8 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
       ]);
       setChatMessages(chatResp.messages ?? []);
       setMeetings(meetResp.meetings ?? []);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось загрузить контекст проекта");
     } finally {
       setLoadingContext(false);
     }
@@ -181,12 +211,14 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   }, [activeTab, detail?.component.project_blago_id, loadContext]);
 
   const handleSelectComponent = (compId: string) => {
+    setErrorMsg(null);
     setSelectedCompId(compId);
     router.push(`/conveyor/components/${encodeURIComponent(compId)}`);
   };
 
   const handleSync = async (pull: boolean) => {
     setSyncing(true);
+    setErrorMsg(null);
     try {
       const st = await syncConveyor(pull);
       setStatus(st);
@@ -194,19 +226,27 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
       if (selectedCompId) {
         await loadComponent(selectedCompId);
       }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Ошибка синхронизации с Благоростом");
     } finally {
       setSyncing(false);
     }
   };
 
   const handleOpenArtifact = async (artId: string) => {
-    const res = await getArtifactDetail(artId);
-    setSelectedArtifact(res.artifact);
+    setErrorMsg(null);
+    try {
+      const res = await getArtifactDetail(artId);
+      setSelectedArtifact(res.artifact);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось открыть артефакт");
+    }
   };
 
   const handleSaveArtifact = async () => {
     if (!detail || !newArtTitle.trim()) return;
     setSavingArt(true);
+    setErrorMsg(null);
     try {
       const res = await createConveyorArtifact({
         scope: "component",
@@ -221,6 +261,8 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
       setNewArtContent("");
       await loadComponent(detail.component.blago_id);
       setSelectedArtifact(res.artifact);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось сохранить артефакт");
     } finally {
       setSavingArt(false);
     }
@@ -229,10 +271,13 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const handlePublishArtifact = async (artId: string) => {
     if (!detail) return;
     setPublishingArtId(artId);
+    setErrorMsg(null);
     try {
       const res = await publishConveyorArtifact(artId);
       await loadComponent(detail.component.blago_id);
       setSelectedArtifact(res.artifact);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось опубликовать артефакт");
     } finally {
       setPublishingArtId(null);
     }
@@ -241,10 +286,21 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const handleCreateRelease = async () => {
     if (!detail || !newReleaseName.trim()) return;
     setCreatingRelease(true);
+    setErrorMsg(null);
     try {
-      await createComponentRelease(detail.component.blago_id, newReleaseName.trim(), "dev");
+      const res = await createComponentRelease(detail.component.blago_id, newReleaseName.trim(), "dev");
+      const releaseId = res.release?.id;
+      if (releaseId && newReleaseIssues.length > 0) {
+        await Promise.all(
+          newReleaseIssues.map((issueId) => attachReleaseTask(releaseId, `blago:${issueId}`, issueId)),
+        );
+      }
+      setShowReleaseModal(false);
       setNewReleaseName("");
+      setNewReleaseIssues([]);
       await loadComponent(detail.component.blago_id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось создать релиз");
     } finally {
       setCreatingRelease(false);
     }
@@ -252,16 +308,37 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
 
   const handleStageChange = async (releaseId: string, stage: ReleaseStage) => {
     if (!detail) return;
-    await updateReleaseStage(releaseId, stage);
-    await loadComponent(detail.component.blago_id);
+    setErrorMsg(null);
+    try {
+      await updateReleaseStage(releaseId, stage);
+      await loadComponent(detail.component.blago_id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось сменить этап релиза");
+    }
+  };
+
+  const handleAttachIssueToRelease = async (releaseId: string, issueId: string) => {
+    if (!detail) return;
+    setErrorMsg(null);
+    try {
+      await attachReleaseTask(releaseId, `blago:${issueId}`, issueId);
+      await loadComponent(detail.component.blago_id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось привязать задачу к релизу");
+    }
   };
 
   const handleOpenMeeting = async (name: string) => {
     const projectId = detail?.component.project_blago_id;
     if (!projectId) return;
-    const res = await getProjectMeetings(projectId, name);
-    if (res.meetings?.[0]) {
-      setSelectedMeeting(res.meetings[0]);
+    setErrorMsg(null);
+    try {
+      const res = await getProjectMeetings(projectId, name);
+      if (res.meetings?.[0]) {
+        setSelectedMeeting(res.meetings[0]);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось открыть транскрипцию");
     }
   };
 
@@ -288,11 +365,11 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   return (
     <div className="flex h-full min-h-0 w-full bg-background text-foreground">
       {/* Left pane: Blagorost Projects -> Components tree */}
-      <aside className="flex w-80 shrink-0 flex-col border-r border-border bg-card/40">
+      <aside className="flex w-72 shrink-0 flex-col border-r border-border bg-card/40">
         <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
           <div className="flex items-center gap-2 font-medium text-sm">
             <IconStack2 className="h-4 w-4 text-primary" />
-            <span>Конвейер Благороста</span>
+            <span>Конвейер</span>
           </div>
           <div className="flex items-center gap-1">
             <button
@@ -401,7 +478,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                 BlagoBridge
               </span>
               <span>
-                {status.projects_count} пр. · {status.components_count} комп. · {status.artifacts_count} арт.
+                {status.projects_count} пр. · {status.components_count} комп.
               </span>
             </div>
           </div>
@@ -410,6 +487,15 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
 
       {/* Main content pane */}
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {errorMsg && (
+          <div className="flex items-center justify-between border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive">
+            <span>{errorMsg}</span>
+            <button type="button" onClick={() => setErrorMsg(null)} className="p-0.5 hover:opacity-70">
+              <IconX className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {loadingDetail && !detail ? (
           <div className="p-6 text-sm text-muted-foreground">Загрузка компонента...</div>
         ) : !detail ? (
@@ -420,14 +506,14 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           <>
             {/* Component header */}
             <header className="border-b border-border bg-card/30 px-6 py-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <span>{parentProject?.title ?? `Проект #${detail.component.project_blago_id}`}</span>
                     <span>/</span>
                     <span className="font-mono">Компонент #{detail.component.blago_id}</span>
                   </div>
-                  <div className="mt-1 flex items-center gap-3">
+                  <div className="mt-1 flex flex-wrap items-center gap-2.5">
                     <h1 className="truncate text-lg font-semibold">{detail.component.title}</h1>
                     <span
                       className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(
@@ -444,15 +530,15 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-400">
-                    MCP /mcp/blago активен
+                <div className="flex shrink-0 items-center gap-2 text-xs">
+                  <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-500">
+                    MCP /mcp/blago
                   </span>
                 </div>
               </div>
 
               {/* Tabs */}
-              <div className="mt-4 flex gap-1 border-b border-border/60 -mb-4">
+              <div className="mt-4 -mb-4 flex flex-wrap gap-1 border-b border-border/60">
                 {(
                   [
                     { id: "releases", label: `Релизы и Задачи (${detail.issues.length})`, icon: IconRocket },
@@ -468,7 +554,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveTab(tab.id)}
-                      className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                      className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                         active
                           ? "border-primary text-primary"
                           : "border-transparent text-muted-foreground hover:text-foreground"
@@ -483,45 +569,38 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
             </header>
 
             {/* Tab content */}
-            <div className="flex-1 overflow-y-auto p-6">
+            <div className="flex-1 overflow-y-auto p-5">
               {activeTab === "releases" && (
                 <div className="flex flex-col gap-6">
                   {/* Releases section */}
                   <section>
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <h2 className="text-sm font-semibold">Релизы компонента</h2>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          value={newReleaseName}
-                          onChange={(e) => setNewReleaseName(e.target.value)}
-                          placeholder="Название релиза (напр. v1.0.0)"
-                          className="rounded-md border border-border bg-background px-2.5 py-1 text-xs focus:border-primary focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleCreateRelease()}
-                          disabled={creatingRelease || !newReleaseName.trim()}
-                          className="flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-                        >
-                          <IconPlus className="h-3.5 w-3.5" />
-                          <span>Создать релиз</span>
-                        </button>
-                      </div>
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold">Релизы компонента ({detail.releases.length})</h2>
+                      <button
+                        type="button"
+                        onClick={() => setShowReleaseModal(true)}
+                        className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
+                      >
+                        <IconPlus className="h-3.5 w-3.5" />
+                        <span>Создать релиз</span>
+                      </button>
                     </div>
 
                     {detail.releases.length === 0 ? (
                       <div className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
-                        Релизов пока нет. Создайте первый релиз, чтобы вести пачку эпиков по этапам конвейера.
+                        Релизов пока нет. Нажмите «Создать релиз», чтобы сгруппировать пачку задач компонента и вести её по этапам конвейера.
                       </div>
                     ) : (
                       <div className="flex flex-col gap-3">
                         {detail.releases.map((rel) => (
                           <div key={rel.id} className="rounded-lg border border-border bg-card p-4">
-                            <div className="mb-3 flex items-center justify-between">
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 <IconRocket className="h-4 w-4 text-primary" />
                                 <span className="font-medium text-sm">{rel.name}</span>
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                  Задач: {rel.tasks?.length ?? 0}
+                                </span>
                               </div>
                               <span className="text-[11px] text-muted-foreground">
                                 {new Date(rel.created_at).toLocaleString()}
@@ -541,7 +620,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                       isCurrent
                                         ? "border-primary bg-primary/15 font-medium text-primary"
                                         : isPassed
-                                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
                                           : "border-border bg-background text-muted-foreground hover:bg-muted"
                                     }`}
                                   >
@@ -551,53 +630,149 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                 );
                               })}
                             </div>
+                            {rel.tasks && rel.tasks.length > 0 && (
+                              <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border/60 pt-2.5">
+                                {rel.tasks.map((rt) => (
+                                  <span
+                                    key={rt.kandev_task_id}
+                                    className="rounded border border-border bg-muted/50 px-2 py-0.5 font-mono text-[11px]"
+                                  >
+                                    {rt.blago_issue_id || rt.kandev_task_id}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
                     )}
                   </section>
 
-                  {/* Issues table */}
-                  <section>
-                    <h2 className="mb-3 text-sm font-semibold">Задачи и эпики Благороста ({detail.issues.length})</h2>
-                    {detail.issues.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
-                        В компоненте пока нет задач.
-                      </div>
-                    ) : (
-                      <div className="overflow-hidden rounded-lg border border-border">
-                        <table className="w-full text-left text-xs">
-                          <thead className="border-b border-border bg-muted/40 text-muted-foreground">
-                            <tr>
-                              <th className="px-3 py-2 font-medium">ID</th>
-                              <th className="px-3 py-2 font-medium">Задача</th>
-                              <th className="px-3 py-2 font-medium">Статус</th>
-                              <th className="px-3 py-2 font-medium">Приоритет</th>
-                              <th className="px-3 py-2 font-medium">Субмастер</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-border">
-                            {detail.issues.map((iss) => (
-                              <tr key={iss.id} className="hover:bg-muted/30">
-                                <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] font-medium">
-                                  {iss.id}
-                                </td>
-                                <td className="px-3 py-2">{iss.title}</td>
-                                <td className="whitespace-nowrap px-3 py-2">
-                                  <span
-                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusBadgeClass(
-                                      iss.status,
-                                    )}`}
-                                  >
-                                    {iss.status}
-                                  </span>
-                                </td>
-                                <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{iss.priority}</td>
-                                <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{iss.submaster}</td>
+                  {/* Issues table + inline detail panel */}
+                  <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                    <div className={selectedIssue ? "lg:col-span-7" : "lg:col-span-12"}>
+                      <h2 className="mb-3 text-sm font-semibold">Задачи и эпики Благороста ({detail.issues.length})</h2>
+                      {detail.issues.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
+                          В компоненте пока нет задач.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto rounded-lg border border-border">
+                          <table className="w-full text-left text-xs">
+                            <thead className="border-b border-border bg-muted/40 text-muted-foreground">
+                              <tr>
+                                <th className="px-3 py-2 font-medium">ID</th>
+                                <th className="px-3 py-2 font-medium">Задача</th>
+                                <th className="px-3 py-2 font-medium">Статус</th>
+                                <th className="px-3 py-2 font-medium">Приоритет</th>
+                                <th className="px-3 py-2 font-medium">Субмастер</th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                            </thead>
+                            <tbody className="divide-y divide-border">
+                              {detail.issues.map((iss) => {
+                                const isSel = selectedIssue?.id === iss.id;
+                                return (
+                                  <tr
+                                    key={iss.id}
+                                    onClick={() => setSelectedIssue(isSel ? null : iss)}
+                                    className={`cursor-pointer transition-colors ${
+                                      isSel ? "bg-primary/10" : "hover:bg-muted/40"
+                                    }`}
+                                  >
+                                    <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] font-medium text-primary">
+                                      {iss.id}
+                                    </td>
+                                    <td className="px-3 py-2">{iss.title}</td>
+                                    <td className="whitespace-nowrap px-3 py-2">
+                                      <span
+                                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusBadgeClass(
+                                          iss.status,
+                                        )}`}
+                                      >
+                                        {iss.status}
+                                      </span>
+                                    </td>
+                                    <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{iss.priority}</td>
+                                    <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{iss.submaster}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
+                    {selectedIssue && (
+                      <div className="lg:col-span-5">
+                        <div className="sticky top-0 rounded-lg border border-border bg-card">
+                          <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-xs font-semibold text-primary">
+                                  {selectedIssue.id}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusBadgeClass(
+                                    selectedIssue.status,
+                                  )}`}
+                                >
+                                  {selectedIssue.status}
+                                </span>
+                              </div>
+                              <div className="mt-1 text-sm font-semibold">{selectedIssue.title}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedIssue(null)}
+                              className="rounded p-1 text-muted-foreground hover:bg-muted"
+                            >
+                              <IconX className="h-4 w-4" />
+                            </button>
+                          </div>
+
+                          <div className="max-h-[60vh] overflow-y-auto p-4">
+                            <div className="mb-3 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+                              <span>Приоритет: {selectedIssue.priority || "—"}</span>
+                              <span>·</span>
+                              <span>Субмастер: {selectedIssue.submaster || "—"}</span>
+                            </div>
+
+                            <ConveyorMarkdown content={selectedIssue.description || "(Описание не заполнено)"} stripFrontmatter={false} />
+
+                            {detail.releases.length > 0 && (
+                              <div className="mt-4 border-t border-border pt-3">
+                                <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+                                  Включить задачу в релиз:
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {detail.releases.map((rel) => {
+                                    const attached = rel.tasks?.some((t) => t.blago_issue_id === selectedIssue.id);
+                                    return (
+                                      <button
+                                        key={rel.id}
+                                        type="button"
+                                        disabled={attached}
+                                        onClick={() => void handleAttachIssueToRelease(rel.id, selectedIssue.id)}
+                                        className={`rounded border px-2 py-0.5 text-xs ${
+                                          attached
+                                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                                            : "border-border hover:bg-muted"
+                                        }`}
+                                      >
+                                        {attached ? `✓ ${rel.name}` : `+ ${rel.name}`}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="mt-3 truncate font-mono text-[10px] text-muted-foreground">
+                              {selectedIssue.file_path}
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </section>
@@ -606,16 +781,16 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
 
               {activeTab === "artifacts" && (
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-                  <div className="lg:col-span-5 flex flex-col gap-3">
-                    <div className="flex items-center justify-between">
-                      <h2 className="text-sm font-semibold">Артефакты компонента</h2>
+                  <div className="lg:col-span-4 flex min-w-0 flex-col gap-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="truncate text-sm font-semibold">Артефакты</h2>
                       <button
                         type="button"
                         onClick={() => setShowNewArtifact((v) => !v)}
-                        className="flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
+                        className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
                       >
                         <IconPlus className="h-3.5 w-3.5" />
-                        <span>Новый артефакт</span>
+                        <span>Новый</span>
                       </button>
                     </div>
 
@@ -625,14 +800,14 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                           type="text"
                           value={newArtTitle}
                           onChange={(e) => setNewArtTitle(e.target.value)}
-                          placeholder="Название артефакта (напр. UX-дизайн)"
-                          className="rounded border border-border bg-background px-2.5 py-1.5 text-xs"
+                          placeholder="Название (напр. UX-дизайн)"
+                          className="w-full min-w-0 rounded border border-border bg-background px-2.5 py-1.5 text-xs"
                         />
-                        <div className="flex gap-2">
+                        <div className="flex flex-col gap-2">
                           <select
                             value={newArtKind}
                             onChange={(e) => setNewArtKind(e.target.value)}
-                            className="rounded border border-border bg-background px-2 py-1 text-xs"
+                            className="w-full min-w-0 rounded border border-border bg-background px-2 py-1 text-xs"
                           >
                             <option value="prd">PRD</option>
                             <option value="arch">Архитектура</option>
@@ -644,10 +819,10 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                           <select
                             value={newArtMode}
                             onChange={(e) => setNewArtMode(e.target.value as PublishMode)}
-                            className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
+                            className="w-full min-w-0 rounded border border-border bg-background px-2 py-1 text-xs"
                           >
-                            <option value="manual">Локальный черновик (утверждение вручную)</option>
-                            <option value="auto">Сразу опубликовать в Благорост (auto)</option>
+                            <option value="manual">Черновик (утвердить вручную)</option>
+                            <option value="auto">Сразу в Благорост (auto)</option>
                           </select>
                         </div>
                         <textarea
@@ -655,7 +830,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                           value={newArtContent}
                           onChange={(e) => setNewArtContent(e.target.value)}
                           placeholder="# Содержимое артефакта в Markdown..."
-                          className="rounded border border-border bg-background p-2 font-mono text-xs"
+                          className="w-full min-w-0 rounded border border-border bg-background p-2 font-mono text-xs"
                         />
                         <div className="flex justify-end gap-2">
                           <button
@@ -717,7 +892,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                       void handlePublishArtifact(art.id);
                                     }}
                                     disabled={publishingArtId === art.id}
-                                    className="flex shrink-0 items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-medium text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-50"
+                                    className="flex shrink-0 items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-medium text-emerald-500 hover:bg-emerald-500/25 disabled:opacity-50"
                                   >
                                     <IconCloudUpload className="h-3 w-3" />
                                     <span>{publishingArtId === art.id ? "..." : "В Благорост"}</span>
@@ -731,20 +906,20 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                     </div>
                   </div>
 
-                  <div className="lg:col-span-7">
+                  <div className="lg:col-span-8 min-w-0">
                     {selectedArtifact ? (
                       <div className="flex flex-col rounded-lg border border-border bg-card">
                         <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-                          <div>
-                            <div className="text-sm font-semibold">{selectedArtifact.title}</div>
-                            <div className="font-mono text-[10px] text-muted-foreground">
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold">{selectedArtifact.title}</div>
+                            <div className="truncate font-mono text-[10px] text-muted-foreground">
                               {selectedArtifact.file_path}
                             </div>
                           </div>
                         </div>
-                        <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed">
-                          {selectedArtifact.content || "(Пустой файл)"}
-                        </pre>
+                        <div className="max-h-[70vh] overflow-y-auto p-5">
+                          <ConveyorMarkdown content={selectedArtifact.content || ""} stripFrontmatter={true} />
+                        </div>
                       </div>
                     ) : (
                       <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground">
@@ -757,10 +932,10 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
 
               {activeTab === "context" && (
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-                  <div className="lg:col-span-7 flex flex-col gap-3">
+                  <div className="lg:col-span-7 flex min-w-0 flex-col gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="text-sm font-semibold">Проектный чат (messages/)</h2>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="text"
                           value={chatQuery}
@@ -795,20 +970,18 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                         Сообщений за выбранный период не найдено.
                       </div>
                     ) : (
-                      <div className="flex flex-col gap-2">
+                      <div className="flex flex-col gap-3">
                         {chatMessages.map((m) => (
-                          <div key={m.file} className="rounded-lg border border-border bg-card p-3">
-                            <div className="mb-1.5 font-mono text-[11px] font-medium text-primary">{m.date}</div>
-                            <pre className="max-h-60 overflow-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">
-                              {m.content}
-                            </pre>
+                          <div key={m.file} className="rounded-lg border border-border bg-card p-4">
+                            <div className="mb-2 font-mono text-[11px] font-semibold text-primary">{m.date}</div>
+                            <ConveyorMarkdown content={m.content} stripFrontmatter={true} />
                           </div>
                         ))}
                       </div>
                     )}
                   </div>
 
-                  <div className="lg:col-span-5 flex flex-col gap-3">
+                  <div className="lg:col-span-5 flex min-w-0 flex-col gap-3">
                     <h2 className="text-sm font-semibold">Транскрипции звонков ({meetings.length})</h2>
                     {meetings.length === 0 ? (
                       <div className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
@@ -827,7 +1000,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                 : "border-border bg-card hover:bg-muted/40"
                             }`}
                           >
-                            <div className="font-mono text-[11px] font-medium">{mt.name}</div>
+                            <div className="truncate font-mono text-[11px] font-medium">{mt.name}</div>
                             <div className="mt-0.5 text-[10px] text-muted-foreground">
                               {mt.is_memo ? "Заметка (memo)" : "Транскрипция"} · {mt.size_bytes} Б
                             </div>
@@ -837,11 +1010,11 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                     )}
 
                     {selectedMeeting && (
-                      <div className="rounded-lg border border-border bg-card p-3">
-                        <div className="mb-2 font-mono text-xs font-medium">{selectedMeeting.name}</div>
-                        <pre className="max-h-80 overflow-auto whitespace-pre-wrap font-mono text-xs">
-                          {selectedMeeting.content || "(Пусто)"}
-                        </pre>
+                      <div className="rounded-lg border border-border bg-card p-4">
+                        <div className="mb-2 font-mono text-xs font-semibold">{selectedMeeting.name}</div>
+                        <div className="max-h-96 overflow-y-auto">
+                          <ConveyorMarkdown content={selectedMeeting.content || "(Пусто)"} stripFrontmatter={true} />
+                        </div>
                       </div>
                     )}
                   </div>
@@ -875,6 +1048,98 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           </>
         )}
       </main>
+
+      {/* Modal: Create Release */}
+      {showReleaseModal && detail && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setShowReleaseModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Новый релиз компонента #{detail.component.blago_id}</h3>
+              <button
+                type="button"
+                onClick={() => setShowReleaseModal(false)}
+                className="rounded p-1 text-muted-foreground hover:bg-muted"
+              >
+                <IconX className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Название релиза</label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={newReleaseName}
+                  onChange={(e) => setNewReleaseName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newReleaseName.trim()) {
+                      void handleCreateRelease();
+                    }
+                  }}
+                  placeholder="Например: v1.0.0 — Первый релиз"
+                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-xs focus:border-primary focus:outline-none"
+                />
+              </div>
+
+              {detail.issues.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Включить задачи-эпики (опционально)
+                  </label>
+                  <div className="max-h-48 overflow-y-auto rounded-md border border-border bg-background p-2">
+                    {detail.issues.map((iss) => {
+                      const checked = newReleaseIssues.includes(iss.id);
+                      return (
+                        <label
+                          key={iss.id}
+                          className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted/50"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setNewReleaseIssues((prev) =>
+                                checked ? prev.filter((id) => id !== iss.id) : [...prev, iss.id],
+                              )
+                            }
+                          />
+                          <span className="font-mono text-[11px] text-primary">{iss.id}</span>
+                          <span className="truncate">{iss.title}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-1 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowReleaseModal(false)}
+                  className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCreateRelease()}
+                  disabled={creatingRelease || !newReleaseName.trim()}
+                  className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                >
+                  {creatingRelease ? "Создание..." : "Создать релиз"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

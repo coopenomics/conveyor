@@ -115,15 +115,32 @@ export interface MeetingEntry {
   content?: string;
 }
 
+function postJson<T>(url: string, body?: unknown): Promise<T> {
+  return fetchJson<T>(url, {
+    init: {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    },
+  });
+}
+
+function patchJson<T>(url: string, body: unknown): Promise<T> {
+  return fetchJson<T>(url, {
+    init: {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  });
+}
+
 export function getConveyorStatus() {
   return fetchJson<SyncStatus>("/api/v1/conveyor/status", { cache: "no-store" });
 }
 
 export function syncConveyor(pull: boolean) {
-  return fetchJson<SyncStatus>("/api/v1/conveyor/sync", {
-    method: "POST",
-    body: JSON.stringify({ pull }),
-  });
+  return postJson<SyncStatus>("/api/v1/conveyor/sync", { pull });
 }
 
 export function listConveyorProjects() {
@@ -153,36 +170,33 @@ export function createConveyorArtifact(payload: {
   filename?: string;
   publish_mode: PublishMode;
 }) {
-  return fetchJson<{ artifact: ConveyorArtifact }>("/api/v1/conveyor/artifacts", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  return postJson<{ artifact: ConveyorArtifact }>("/api/v1/conveyor/artifacts", payload);
 }
 
 export function publishConveyorArtifact(artifactId: string) {
-  return fetchJson<{ artifact: ConveyorArtifact }>(
+  return postJson<{ artifact: ConveyorArtifact }>(
     `/api/v1/conveyor/artifacts/${encodeURIComponent(artifactId)}/publish`,
-    { method: "POST" },
   );
 }
 
 export function createComponentRelease(componentId: string, name: string, stage: ReleaseStage = "dev") {
-  return fetchJson<{ release: ConveyorRelease }>(
+  return postJson<{ release: ConveyorRelease }>(
     `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/releases`,
-    {
-      method: "POST",
-      body: JSON.stringify({ name, stage }),
-    },
+    { name, stage },
   );
 }
 
 export function updateReleaseStage(releaseId: string, stage: ReleaseStage) {
-  return fetchJson<{ id: string; stage: ReleaseStage }>(
+  return patchJson<{ id: string; stage: ReleaseStage }>(
     `/api/v1/conveyor/releases/${encodeURIComponent(releaseId)}`,
-    {
-      method: "PATCH",
-      body: JSON.stringify({ stage }),
-    },
+    { stage },
+  );
+}
+
+export function attachReleaseTask(releaseId: string, kandevTaskId: string, blagoIssueId: string) {
+  return postJson<{ task: ConveyorReleaseTask }>(
+    `/api/v1/conveyor/releases/${encodeURIComponent(releaseId)}/tasks`,
+    { kandev_task_id: kandevTaskId, blago_issue_id: blagoIssueId },
   );
 }
 
