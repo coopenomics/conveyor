@@ -31,10 +31,10 @@ type CLITransport struct {
 	blagoBin string
 	workDir  string
 
-	queue     chan queuedOp
-	stopOnce  sync.Once
-	stopCh    chan struct{}
-	wg        sync.WaitGroup
+	queue    chan queuedOp
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
 }
 
 // NewCLITransport creates and starts a serialized FIFO CLI transport.
