@@ -363,7 +363,7 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 			"3. Поддерживай методологию BMAD (`bmad-create-prd`, `bmad-create-architecture`, `bmad-create-ux-design`, `bmad-create-epics-and-stories`, `doc-shoot`). Любая фаза опциональна — действуй по запросу Мастера.\n"+
 			"4. **Жёсткое правило стендов:** работай прямо на поднятых дев-стендах. Не поднимай дубли Docker-стеков в изолированных worktree.\n"+
 			"5. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`.\n"+
-			"6. **Жёсткое правило PR перед Аудитом:** этап «Аудит» проверяет только привязанные PR и сам PR не создаёт. Перед переходом с этапа «Дев» на «Аудит» создай релизный PR в репозитории компонента и привяжи его URL через MCP `blago_attach_pr` (`kind: \"release\"`).",
+			"6. **Жёсткое правило PR перед CI и Аудитом:** перед переходом с этапа «Дев» на этап «CI / Тесты» создай релизный PR в репозитории компонента и привяжи его URL через MCP `blago_attach_pr` (`kind: \"release\"`). Без привязанного PR переход на CI заблокирован.",
 		comp.BlagoID, comp.Title, comp.ProjectBlagoID, comp.Description,
 	)
 

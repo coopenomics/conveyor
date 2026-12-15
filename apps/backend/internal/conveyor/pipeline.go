@@ -22,11 +22,13 @@ type PipelineStage string
 const (
 	PipePrep     PipelineStage = "prep"
 	PipeDev      PipelineStage = "dev"
+	PipeCI       PipelineStage = "ci"
 	PipeAudit    PipelineStage = "audit"
 	PipeDocs     PipelineStage = "docs"
 	PipeTestnet  PipelineStage = "testnet"
 	PipeApproval PipelineStage = "approval"
 	PipeProd     PipelineStage = "prod"
+	PipeRetro    PipelineStage = "retro"
 	PipeDone     PipelineStage = "done"
 )
 
@@ -73,6 +75,7 @@ type Pipeline struct {
 	PrepUX             string                 `db:"prep_ux" json:"prep_ux"`
 	PrepEpics          string                 `db:"prep_epics" json:"prep_epics"`
 	DocsRequired       bool                   `db:"docs_required" json:"docs_required"`
+	BlackboxRequired   bool                   `db:"blackbox_required" json:"blackbox_required"`
 	AuditRound         int                    `db:"audit_round" json:"audit_round"`
 	PendingTargetStage string                 `db:"pending_target_stage" json:"pending_target_stage"`
 	PendingSummary     string                 `db:"pending_summary" json:"pending_summary"`
@@ -147,7 +150,7 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 	var p Pipeline
 	err := s.reader.GetContext(ctx, &p, `
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
-		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, audit_round,
+		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
 		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
@@ -182,6 +185,7 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 		PrepUX:           "none",
 		PrepEpics:        "none",
 		DocsRequired:     true,
+		BlackboxRequired: true,
 		AuditRound:       0,
 		PRsJSON:          "[]",
 		PRs:              []PipelinePR{},
@@ -193,12 +197,12 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 	_, err = s.writer.ExecContext(ctx, `
 		INSERT INTO conveyor_pipelines (
 			id, component_blago_id, release_id, name, stage, gate_status,
-			prep_prd, prep_arch, prep_ux, prep_epics, docs_required, audit_round,
+			prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
 			pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, created.ID, created.ComponentBlagoID, created.ReleaseID, created.Name, created.Stage, created.GateStatus,
-		created.PrepPRD, created.PrepArch, created.PrepUX, created.PrepEpics, 1, created.AuditRound,
+		created.PrepPRD, created.PrepArch, created.PrepUX, created.PrepEpics, 1, 1, created.AuditRound,
 		created.PendingTargetStage, created.PendingSummary, created.ActiveTaskID, created.PRsJSON, created.HistoryJSON,
 		created.CreatedAt, created.UpdatedAt)
 	if err != nil {
@@ -212,7 +216,7 @@ func (s *Store) GetPipeline(ctx context.Context, id string) (*Pipeline, error) {
 	var p Pipeline
 	err := s.reader.GetContext(ctx, &p, `
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
-		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, audit_round,
+		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
 		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines WHERE id = ?
@@ -236,16 +240,20 @@ func (s *Store) SavePipeline(ctx context.Context, p *Pipeline) error {
 	if p.DocsRequired {
 		docsInt = 1
 	}
+	bbInt := 0
+	if p.BlackboxRequired {
+		bbInt = 1
+	}
 	_, err := s.writer.ExecContext(ctx, `
 		UPDATE conveyor_pipelines
 		SET release_id = ?, name = ?, stage = ?, gate_status = ?,
 		    prep_prd = ?, prep_arch = ?, prep_ux = ?, prep_epics = ?,
-		    docs_required = ?, audit_round = ?, pending_target_stage = ?,
+		    docs_required = ?, blackbox_required = ?, audit_round = ?, pending_target_stage = ?,
 		    pending_summary = ?, active_task_id = ?, prs_json = ?, history_json = ?, updated_at = ?
 		WHERE id = ?
 	`, p.ReleaseID, p.Name, p.Stage, p.GateStatus,
 		p.PrepPRD, p.PrepArch, p.PrepUX, p.PrepEpics,
-		docsInt, p.AuditRound, p.PendingTargetStage,
+		docsInt, bbInt, p.AuditRound, p.PendingTargetStage,
 		p.PendingSummary, p.ActiveTaskID, p.PRsJSON, p.HistoryJSON, p.UpdatedAt, p.ID)
 	return err
 }
@@ -255,7 +263,7 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 	var items []Pipeline
 	err := s.reader.SelectContext(ctx, &items, `
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
-		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, audit_round,
+		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
 		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
@@ -299,8 +307,8 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 // ValidatePipelineTransition enforces the strict delivery order after entering `dev`.
 func ValidatePipelineTransition(from, to PipelineStage, docsRequired bool) error {
 	if from == to {
-		if from == PipeAudit {
-			return nil // re-audit round is explicitly allowed
+		if from == PipeAudit || from == PipeCI {
+			return nil // re-run CI or re-audit round is explicitly allowed
 		}
 		return fmt.Errorf("конвейер уже находится на этапе %q", to)
 	}
@@ -310,11 +318,15 @@ func ValidatePipelineTransition(from, to PipelineStage, docsRequired bool) error
 			return nil
 		}
 	case PipeDev:
-		if to == PipeAudit {
+		if to == PipeCI {
+			return nil
+		}
+	case PipeCI:
+		if to == PipeAudit || to == PipeDev {
 			return nil
 		}
 	case PipeAudit:
-		if to == PipeDev {
+		if to == PipeDev || to == PipeCI {
 			return nil
 		}
 		if to == PipeDocs && docsRequired {
@@ -328,7 +340,7 @@ func ValidatePipelineTransition(from, to PipelineStage, docsRequired bool) error
 			return nil
 		}
 	case PipeTestnet:
-		if to == PipeApproval || to == PipeDev || to == PipeAudit {
+		if to == PipeApproval || to == PipeDev || to == PipeCI || to == PipeAudit {
 			return nil
 		}
 	case PipeApproval:
@@ -336,27 +348,30 @@ func ValidatePipelineTransition(from, to PipelineStage, docsRequired bool) error
 			return nil
 		}
 	case PipeProd:
-		if to == PipeDone || to == PipeDev {
+		if to == PipeRetro || to == PipeDev {
 			return nil
 		}
-	case PipeDone:
-		if to == PipePrep || to == PipeDev {
-			return nil // start a new cycle
+	case PipeRetro:
+		if to == PipeDone || to == PipeDev {
+			return nil // explicit Master decision: complete component or start new release cycle
 		}
+	case PipeDone:
+		return fmt.Errorf("этап «Готово» терминальный: компонент завершён и готов к приёмке в Благоросте")
 	}
 	return fmt.Errorf("переход %q → %q запрещён регламентом конвейера", from, to)
 }
 
-// PipelineOptionsPatch updates optional checkboxes (PRD/Arch/UX/Epics statuses and docs_required).
+// PipelineOptionsPatch updates optional checkboxes (PRD/Arch/UX/Epics statuses, docs_required, blackbox_required).
 type PipelineOptionsPatch struct {
-	PrepPRD      *string `json:"prep_prd"`
-	PrepArch     *string `json:"prep_arch"`
-	PrepUX       *string `json:"prep_ux"`
-	PrepEpics    *string `json:"prep_epics"`
-	DocsRequired *bool   `json:"docs_required"`
+	PrepPRD          *string `json:"prep_prd"`
+	PrepArch         *string `json:"prep_arch"`
+	PrepUX           *string `json:"prep_ux"`
+	PrepEpics        *string `json:"prep_epics"`
+	DocsRequired     *bool   `json:"docs_required"`
+	BlackboxRequired *bool   `json:"blackbox_required"`
 }
 
-// UpdateComponentPipelineOptions updates optional prep checkboxes and docs_required flag.
+// UpdateComponentPipelineOptions updates optional prep checkboxes and stage flags.
 func (b *BlagoBridge) UpdateComponentPipelineOptions(ctx context.Context, componentID string, patch PipelineOptionsPatch) (*Pipeline, error) {
 	comp, err := b.store.GetComponent(ctx, componentID)
 	if err != nil {
@@ -380,6 +395,9 @@ func (b *BlagoBridge) UpdateComponentPipelineOptions(ctx context.Context, compon
 	}
 	if patch.DocsRequired != nil {
 		p.DocsRequired = *patch.DocsRequired
+	}
+	if patch.BlackboxRequired != nil {
+		p.BlackboxRequired = *patch.BlackboxRequired
 	}
 	if err := b.store.SavePipeline(ctx, p); err != nil {
 		return nil, err
@@ -408,8 +426,8 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 	if err := ValidatePipelineTransition(p.Stage, req.TargetStage, p.DocsRequired); err != nil {
 		return nil, err
 	}
-	if req.TargetStage == PipeAudit && len(p.PRs) == 0 {
-		return nil, fmt.Errorf("нельзя перейти в Аудит без привязанного PR: создайте релизный PR на этапе «Дев» и привяжите его через кнопку «PR» или MCP blago_attach_pr")
+	if (req.TargetStage == PipeCI || req.TargetStage == PipeAudit) && len(p.PRs) == 0 {
+		return nil, fmt.Errorf("нельзя перейти в %q без привязанного PR: создайте релизный PR на этапе «Дев» и привяжите его через кнопку «PR» или MCP blago_attach_pr", req.TargetStage)
 	}
 
 	prevStage := p.Stage
@@ -436,6 +454,15 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 		} else {
 			p.PendingSummary = "Тестнет пройден. Ожидается ручное одобрение Мастера для выкладки в Продакшн."
 		}
+	case PipeRetro:
+		p.GateStatus = GateWaitingApproval
+		p.PendingTargetStage = string(PipeDone)
+		if strings.TrimSpace(req.Note) != "" {
+			p.PendingSummary = strings.TrimSpace(req.Note)
+		} else {
+			p.PendingSummary = "Релиз в Продакшне. Решение Мастера: начать новый релиз в «Дев» или завершить компонент в «Готово»."
+		}
+		p.ActiveTaskID = ""
 	case PipeDone:
 		p.GateStatus = GateOpen
 		p.ActiveTaskID = ""
@@ -602,6 +629,22 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 
 	var title, prompt, preferredRole string
 	switch stage {
+	case PipeCI:
+		title = fmt.Sprintf("[CI / Тесты · #%s] %s", comp.BlagoID, comp.Title)
+		preferredRole = "релиз"
+		bbRule := "Blackbox-проверка выключена для этого компонента — проверь быстрые CI-чеки на привязанных PR (`gh pr checks`)."
+		if p.BlackboxRequired {
+			bbRule = "Blackbox-проверка **включена**: помимо `gh pr checks`, запусти и доведи до зелёного внешний workflow `blackbox.yaml` на ветке PR (`gh workflow run blackbox.yaml --ref <ветка>`), используя правила разбора из скилла `night-blackbox`."
+		}
+		prompt = fmt.Sprintf(
+			"Автоматический этап конвейера: **CI / Тесты** для компонента **#%s %s**.\n\n%s\n\n"+
+				"1. **Гейт входа:** проверь список PR через MCP `blago_get_pipeline_state`. Если привязанных PR нет — остановись и вызови `blago_request_stage_transition` с `target_stage: \"dev\"`.\n"+
+				"2. %s\n"+
+				"3. **Что чинишь сам:** отставшие автотесты (включая тесты в `mono`), ошибки линта, тайпчека и сборки. Пушь фиксы в ветку PR (или fix-PR через `blago_attach_pr` с `kind: \"fix\"`) и перезапускай CI.\n"+
+				"4. **Когда возвращаешь в Дев:** если сломана бизнес-логика продукта, есть спорное решение или CI упал 2 раза подряд на одной ошибке — остановись и вызови `blago_request_stage_transition` с `target_stage: \"dev\"` и подробным отчётом Мастеру.\n"+
+				"5. Когда все проверки зелёные — вызови `blago_request_stage_transition` с `target_stage: \"audit\"`.",
+			comp.BlagoID, comp.Title, prListText, bbRule,
+		)
 	case PipeAudit:
 		title = fmt.Sprintf("[Аудит #%d · #%s] %s", p.AuditRound, comp.BlagoID, comp.Title)
 		preferredRole = "аудитор"
@@ -639,7 +682,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 			"Автоматический этап конвейера: **Выкладка в Продакшн** (одобрено Мастером) для компонента **#%s %s**.\n\n"+
 				"1. Выполни выкладку одобренного релиза в продакшн.\n"+
 				"2. Проверь работоспособность и здоровье сервисов.\n"+
-				"3. После подтверждения вызови MCP `blago_request_stage_transition` с `target_stage: \"done\"`.",
+				"3. После подтверждения вызови MCP `blago_request_stage_transition` с `target_stage: \"retro\"` (на Ретроспективу Мастера).",
 			comp.BlagoID, comp.Title,
 		)
 	default:

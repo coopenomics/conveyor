@@ -28,11 +28,13 @@ import {
 export const PIPELINE_STEPS: { id: PipelineStage; label: string; short: string }[] = [
   { id: "prep", label: "Проектирование", short: "Проект." },
   { id: "dev", label: "Производство (Дев)", short: "Дев" },
+  { id: "ci", label: "CI / Тесты", short: "CI" },
   { id: "audit", label: "Аудит и правки", short: "Аудит" },
   { id: "docs", label: "Документация", short: "Доки" },
   { id: "testnet", label: "Тестнет", short: "Тестнет" },
   { id: "approval", label: "Одобрение Мастера", short: "Одобрение" },
   { id: "prod", label: "Продакшн", short: "Прод" },
+  { id: "retro", label: "Ретроспектива", short: "Ретро" },
   { id: "done", label: "Завершён", short: "Готово" },
 ];
 
@@ -150,6 +152,20 @@ export function PipelineBar({
       onUpdated(res.pipeline);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Не удалось обновить настройку документации");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleBlackbox = async () => {
+    setBusy(true);
+    try {
+      const res = await updatePipelineOptions(pipeline.component_blago_id, {
+        blackbox_required: !(pipeline.blackbox_required ?? true),
+      });
+      onUpdated(res.pipeline);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Не удалось обновить настройку Blackbox CI");
     } finally {
       setBusy(false);
     }
@@ -375,12 +391,44 @@ export function PipelineBar({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleTransition("audit", true, "Отправлено на аудит")}
+              onClick={() => void handleTransition("ci", true, "Отправлено в CI / Тесты")}
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
               <IconArrowRight className="h-3.5 w-3.5" />
-              <span>На Аудит</span>
+              <span>В CI / Тесты</span>
             </button>
+          )}
+
+          {pipeline.stage === "ci" && (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTransition("ci", true, "Повторный запуск CI")}
+                title="Перезапустить этап CI / Тесты"
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+              >
+                <IconRefresh className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTransition("dev", false, "Возврат из CI в Дев")}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+              >
+                <IconArrowBackUp className="h-3.5 w-3.5" />
+                <span>В Дев</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTransition("audit", true, "CI зелёный — передано на аудит")}
+                className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                <IconArrowRight className="h-3.5 w-3.5" />
+                <span>На Аудит</span>
+              </button>
+            </>
           )}
 
           {pipeline.stage === "audit" && (
@@ -454,24 +502,42 @@ export function PipelineBar({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleTransition("done", false, "Релиз подтверждён")}
-              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+              onClick={() => void handleTransition("retro", false, "Релиз выкачен в Продакшн — передано на Ретро")}
+              className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
-              <IconCheck className="h-3.5 w-3.5" />
-              <span>Завершить</span>
+              <IconArrowRight className="h-3.5 w-3.5" />
+              <span>На Ретро</span>
             </button>
           )}
 
+          {pipeline.stage === "retro" && pipeline.gate_status !== "waiting_approval" && (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTransition("dev", false, "Новый релиз / доработка после Ретро")}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50"
+              >
+                <IconArrowBackUp className="h-3.5 w-3.5" />
+                <span>Новый релиз (в Дев)</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTransition("done", false, "Компонент завершён и готов к приёмке")}
+                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                <IconCheck className="h-3.5 w-3.5" />
+                <span>Завершить компонент</span>
+              </button>
+            </>
+          )}
+
           {pipeline.stage === "done" && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleTransition("prep", false, "Новый цикл")}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50"
-            >
-              <IconRefresh className="h-3.5 w-3.5" />
-              <span>Новый цикл</span>
-            </button>
+            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              <IconCheck className="h-3.5 w-3.5" />
+              <span>Завершён</span>
+            </span>
           )}
         </div>
       </div>
@@ -521,6 +587,15 @@ export function PipelineBar({
             })}
           </div>
           <div className="flex items-center gap-3">
+            <label className="flex cursor-pointer items-center gap-1.5" title="Запускать полный внешний Blackbox workflow на этапе CI / Тесты">
+              <input
+                type="checkbox"
+                checked={pipeline.blackbox_required ?? true}
+                disabled={busy}
+                onChange={() => void handleToggleBlackbox()}
+              />
+              <span>Blackbox CI</span>
+            </label>
             <label className="flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"

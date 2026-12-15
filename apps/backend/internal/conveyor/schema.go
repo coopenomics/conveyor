@@ -145,6 +145,7 @@ func InitSchema(db *sqlx.DB) error {
 	}
 	// Additive column migrations for existing databases (ignore duplicate column errors).
 	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN prs_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN blackbox_required INTEGER NOT NULL DEFAULT 1`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN allowed_project_ids TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN allowed_component_ids TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN last_pull_at TEXT NOT NULL DEFAULT ''`)

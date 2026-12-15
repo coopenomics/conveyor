@@ -147,7 +147,17 @@ export interface LaunchResult {
   reused: boolean;
 }
 
-export type PipelineStage = "prep" | "dev" | "audit" | "docs" | "testnet" | "approval" | "prod" | "done";
+export type PipelineStage =
+  | "prep"
+  | "dev"
+  | "ci"
+  | "audit"
+  | "docs"
+  | "testnet"
+  | "approval"
+  | "prod"
+  | "retro"
+  | "done";
 export type GateStatus = "open" | "running" | "waiting_approval" | "rejected";
 
 export interface PipelineHistoryEntry {
@@ -180,6 +190,7 @@ export interface ConveyorPipeline {
   prep_ux: string;
   prep_epics: string;
   docs_required: boolean;
+  blackbox_required?: boolean;
   audit_round: number;
   pending_target_stage: string;
   pending_summary: string;
@@ -436,6 +447,7 @@ export function updatePipelineOptions(
     prep_ux?: string;
     prep_epics?: string;
     docs_required?: boolean;
+    blackbox_required?: boolean;
   },
 ) {
   return patchJson<{ pipeline: ConveyorPipeline }>(
