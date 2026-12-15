@@ -100,11 +100,13 @@ export function PipelineBar({
   pipeline,
   onUpdated,
   onRunPrepPhase,
+  onOpenAgentTask,
   onError,
 }: {
   pipeline: ConveyorPipeline;
   onUpdated: (p: ConveyorPipeline) => void;
   onRunPrepPhase: (phase: "prd" | "arch" | "ux" | "epics") => void;
+  onOpenAgentTask?: (taskId: string) => void;
   onError: (msg: string) => void;
 }) {
   const router = useRouter();
@@ -321,11 +323,15 @@ export function PipelineBar({
           {pipeline.active_task_id && (
             <button
               type="button"
-              onClick={() => router.push(`/tasks/${pipeline.active_task_id}`)}
+              onClick={() =>
+                onOpenAgentTask
+                  ? onOpenAgentTask(pipeline.active_task_id)
+                  : router.push(`/tasks/${pipeline.active_task_id}`)
+              }
               className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-500 hover:bg-emerald-500/20"
             >
               <IconExternalLink className="h-3.5 w-3.5" />
-              <span>Автоматизация</span>
+              <span>Чат этапа</span>
             </button>
           )}
 

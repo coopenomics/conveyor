@@ -67,13 +67,30 @@ export function MasterTimeWidget({
   };
 
   const handleStop = async () => {
+    const prevSummary = summary;
+    const savedNote = note.trim();
+    const elapsedMin = prevSummary?.active_log
+      ? Math.max(1, Math.ceil((Date.now() - Date.parse(prevSummary.active_log.started_at)) / 60000))
+      : 1;
+
+    // Optimistic UI update: close popover and stop timer immediately
+    setShowStopPrompt(false);
+    setNote("");
+    if (prevSummary) {
+      setSummary({
+        ...prevSummary,
+        active_log: null,
+        total_minutes: (prevSummary.total_minutes ?? 0) + elapsedMin,
+      });
+    }
+
     setBusy(true);
     try {
-      const res = await stopMasterTime(componentId, note.trim(), 0);
+      const res = await stopMasterTime(componentId, savedNote, 0);
       setSummary(res);
-      setShowStopPrompt(false);
-      setNote("");
     } catch (err) {
+      // Roll back optimistic state on error
+      setSummary(prevSummary);
       onError(err instanceof Error ? err.message : "Не удалось зафиксировать время в Благоросте");
     } finally {
       setBusy(false);

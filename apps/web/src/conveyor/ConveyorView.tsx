@@ -117,11 +117,12 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const [launchReleaseId, setLaunchReleaseId] = useState("");
   const [launching, setLaunching] = useState(false);
 
-  // Orchestrator & component repos state
+  // Orchestrator & component agents chat state
   const [orchProfileId, setOrchProfileId] = useState("");
   const [orchBusy, setOrchBusy] = useState(false);
   const [savingRepos, setSavingRepos] = useState(false);
   const [showReposModal, setShowReposModal] = useState(false);
+  const [activeAgentTaskId, setActiveAgentTaskId] = useState<string>("");
 
   // Artifact viewer & creator state
   const [selectedArtifact, setSelectedArtifact] = useState<ConveyorArtifact | null>(null);
@@ -212,6 +213,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
     try {
       const data = await getComponentDetail(compId);
       setDetail(data);
+      setActiveAgentTaskId(data.component.coordinator_id || data.pipeline?.active_task_id || "");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Не удалось загрузить компонент");
     } finally {
@@ -411,6 +413,8 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
             }
           : prev,
       );
+      setActiveAgentTaskId(res.task_id);
+      setActiveTab("orchestrator");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить Агента-оркестратора");
     } finally {
@@ -794,11 +798,11 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                 </div>
               </div>
 
-              {/* Tabs — Orchestrator first */}
+              {/* Tabs — Agents chat first */}
               <div className="mt-2.5 flex flex-wrap gap-1">
                 {(
                   [
-                    { id: "orchestrator", label: "Агент-оркестратор", icon: IconRobot },
+                    { id: "orchestrator", label: "Агенты конвейера", icon: IconRobot },
                     { id: "releases", label: `Релизы и Задачи (${detail.issues.length})`, icon: IconRocket },
                     { id: "artifacts", label: `Артефакты (${detail.artifacts.length})`, icon: IconFileText },
                     { id: "context", label: "Контекст (Чаты и Звонки)", icon: IconMessageCircle },
@@ -829,8 +833,18 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
             {detail.pipeline && (
               <PipelineBar
                 pipeline={detail.pipeline}
-                onUpdated={(nextPipeline) => setDetail((prev) => (prev ? { ...prev, pipeline: nextPipeline } : prev))}
+                onUpdated={(nextPipeline) => {
+                  setDetail((prev) => (prev ? { ...prev, pipeline: nextPipeline } : prev));
+                  if (nextPipeline.active_task_id) {
+                    setActiveAgentTaskId(nextPipeline.active_task_id);
+                    setActiveTab("orchestrator");
+                  }
+                }}
                 onRunPrepPhase={(phase) => void handleLaunchBMAD(phase)}
+                onOpenAgentTask={(tid) => {
+                  setActiveAgentTaskId(tid);
+                  setActiveTab("orchestrator");
+                }}
                 onError={(msg) => setErrorMsg(msg)}
               />
             )}
@@ -1333,57 +1347,127 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                 </div>
               )}
 
-              {activeTab === "orchestrator" && (
-                detail.component.coordinator_id ? (
-                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <TaskDetailRoute
-                      key={detail.component.coordinator_id}
-                      taskId={detail.component.coordinator_id}
-                      simple="1"
-                    />
-                  </div>
-                ) : (
-                  <div className="flex flex-1 items-center justify-center p-6">
-                    <div className="flex max-w-md flex-col items-center gap-4 rounded-xl border border-border bg-card p-6 text-center">
-                      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary">
-                        <IconRobot className="h-6 w-6" />
-                      </div>
-                      <div>
-                        <h2 className="text-sm font-semibold">Агент-оркестратор компонента #{detail.component.blago_id}</h2>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          Чат с оркестратором откроется прямо здесь. Он видит этап конвейера, артефакты, чаты и
-                          управляет задачами компонента через MCP `/mcp/blago`.
-                        </p>
-                      </div>
-                      {catalog && catalog.agent_profiles.length > 0 && (
-                        <div className="flex w-full items-center gap-2 text-xs">
-                          <label className="shrink-0 text-muted-foreground">Профиль:</label>
-                          <select
-                            value={orchProfileId}
-                            onChange={(e) => setOrchProfileId(e.target.value)}
-                            className="flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
-                          >
-                            {catalog.agent_profiles.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} {p.model ? `(${p.model})` : ""}
-                              </option>
-                            ))}
-                          </select>
+              {activeTab === "orchestrator" && (() => {
+                const agentTabs: { id: string; label: string; role: string }[] = [];
+                if (detail.component.coordinator_id) {
+                  agentTabs.push({
+                    id: detail.component.coordinator_id,
+                    label: "Оркестратор",
+                    role: "Координатор компонента",
+                  });
+                }
+                if (
+                  detail.pipeline?.active_task_id &&
+                  detail.pipeline.active_task_id !== detail.component.coordinator_id
+                ) {
+                  agentTabs.push({
+                    id: detail.pipeline.active_task_id,
+                    label: `Агент: ${stageLabel(detail.pipeline.stage)}`,
+                    role: "Текущий этап",
+                  });
+                }
+                for (const [issueId, lt] of Object.entries(detail.linked_tasks ?? {})) {
+                  if (!agentTabs.some((t) => t.id === lt.task_id)) {
+                    agentTabs.push({
+                      id: lt.task_id,
+                      label: issueId,
+                      role: lt.title,
+                    });
+                  }
+                }
+                const currentChatId = activeAgentTaskId || agentTabs[0]?.id || "";
+
+                if (!currentChatId) {
+                  return (
+                    <div className="flex flex-1 items-center justify-center p-6">
+                      <div className="flex max-w-md flex-col items-center gap-4 rounded-xl border border-border bg-card p-6 text-center">
+                        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary">
+                          <IconRobot className="h-6 w-6" />
                         </div>
-                      )}
-                      <button
-                        type="button"
-                        disabled={orchBusy}
-                        onClick={() => void handleLaunchOrchestrator()}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-                      >
-                        <IconRobot className="h-4 w-4" />
-                        <span>{orchBusy ? "Запуск Оркестратора..." : "Запустить Агента-оркестратора"}</span>
-                      </button>
+                        <div>
+                          <h2 className="text-sm font-semibold">
+                            Агент-оркестратор компонента #{detail.component.blago_id}
+                          </h2>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Полноценный чат с оркестратором откроется прямо здесь. Он видит этап конвейера, артефакты,
+                            чаты и управляет задачами компонента через MCP `/mcp/blago`.
+                          </p>
+                        </div>
+                        {catalog && catalog.agent_profiles.length > 0 && (
+                          <div className="flex w-full items-center gap-2 text-xs">
+                            <label className="shrink-0 text-muted-foreground">Профиль:</label>
+                            <select
+                              value={orchProfileId}
+                              onChange={(e) => setOrchProfileId(e.target.value)}
+                              className="flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                            >
+                              {catalog.agent_profiles.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} {p.model ? `(${p.model})` : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={orchBusy}
+                          onClick={() => void handleLaunchOrchestrator()}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                        >
+                          <IconRobot className="h-4 w-4" />
+                          <span>{orchBusy ? "Запуск Оркестратора..." : "Запустить Агента-оркестратора"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                    {/* Agent switcher bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-4 py-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {agentTabs.map((ag) => {
+                          const isCurrent = ag.id === currentChatId;
+                          return (
+                            <button
+                              key={ag.id}
+                              type="button"
+                              onClick={() => setActiveAgentTaskId(ag.id)}
+                              title={ag.role}
+                              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                                isCurrent
+                                  ? "border-primary bg-primary/15 font-medium text-primary"
+                                  : "border-border bg-background text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              <IconRobot className="h-3.5 w-3.5" />
+                              <span>{ag.label}</span>
+                            </button>
+                          );
+                        })}
+                        {!detail.component.coordinator_id && (
+                          <button
+                            type="button"
+                            disabled={orchBusy}
+                            onClick={() => void handleLaunchOrchestrator()}
+                            className="inline-flex items-center gap-1 rounded-md border border-dashed border-border px-2.5 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary"
+                          >
+                            <IconPlus className="h-3.5 w-3.5" />
+                            <span>Запустить Оркестратора</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Full native BLAGODEV agent chat workspace (no simple=1) */}
+                    <div className="min-h-0 flex-1 overflow-hidden">
+                      <TaskDetailRoute key={currentChatId} taskId={currentChatId} />
                     </div>
                   </div>
-                )
-              )}
+                );
+              })()}
             </div>
           </>
         )}
