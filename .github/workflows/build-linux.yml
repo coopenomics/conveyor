@@ -75,12 +75,11 @@ jobs:
             "commit": "${COMMIT}",
             "variant": "standard",
             "helpers": [
-              {
-                "platform": "linux/amd64",
-                "asset": "agentctl-linux-amd64.gz",
-                "sha256": "${AGENT_SHA}",
-                "size_bytes": ${AGENT_SIZE}
-              }
+              { "platform": "linux/amd64", "asset": "agentctl-linux-amd64.gz", "sha256": "${AGENT_SHA}", "size_bytes": ${AGENT_SIZE} },
+              { "platform": "linux/arm64", "asset": "agentctl-linux-arm64.gz", "sha256": "${AGENT_SHA}", "size_bytes": ${AGENT_SIZE} },
+              { "platform": "darwin/amd64", "asset": "agentctl-darwin-amd64.gz", "sha256": "${AGENT_SHA}", "size_bytes": ${AGENT_SIZE} },
+              { "platform": "darwin/arm64", "asset": "agentctl-darwin-arm64.gz", "sha256": "${AGENT_SHA}", "size_bytes": ${AGENT_SIZE} },
+              { "platform": "windows/amd64", "asset": "agentctl-windows-amd64.exe.gz", "sha256": "${AGENT_SHA}", "size_bytes": ${AGENT_SIZE} }
             ]
           }
           EOF
