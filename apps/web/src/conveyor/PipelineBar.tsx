@@ -23,7 +23,7 @@ import {
 const STRICT_STAGES: { id: PipelineStage; label: string; autoHint?: string }[] = [
   { id: "dev", label: "Производство (Дев)" },
   { id: "audit", label: "Аудит и правки", autoHint: "Аудитор" },
-  { id: "docs", label: "Документация", autoHint: "doc-shoot" },
+  { id: "docs", label: "Документация", autoHint: "Агент док." },
   { id: "testnet", label: "Тестнет", autoHint: "Релиз-инженер" },
   { id: "approval", label: "Одобрение Мастера" },
   { id: "prod", label: "Продакшн", autoHint: "Релиз-инженер" },
@@ -180,7 +180,7 @@ export function PipelineBar({
             disabled={busy}
             onChange={() => void handleToggleDocs()}
           />
-          <span>Документация (doc-shoot) обязательна</span>
+          <span>Документация обязательна</span>
         </label>
       </div>
 
