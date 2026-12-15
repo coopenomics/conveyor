@@ -147,12 +147,50 @@ export interface LaunchResult {
   reused: boolean;
 }
 
+export type PipelineStage = "prep" | "dev" | "audit" | "docs" | "testnet" | "approval" | "prod" | "done";
+export type GateStatus = "open" | "running" | "waiting_approval" | "rejected";
+
+export interface PipelineHistoryEntry {
+  timestamp: string;
+  actor: string;
+  action: string;
+  from_stage?: string;
+  to_stage?: string;
+  note?: string;
+  task_id?: string;
+}
+
+export interface ConveyorPipeline {
+  id: string;
+  component_blago_id: string;
+  release_id: string;
+  name: string;
+  stage: PipelineStage;
+  gate_status: GateStatus;
+  prep_prd: string;
+  prep_arch: string;
+  prep_ux: string;
+  prep_epics: string;
+  docs_required: boolean;
+  audit_round: number;
+  pending_target_stage: string;
+  pending_summary: string;
+  active_task_id: string;
+  history: PipelineHistoryEntry[];
+  created_at: string;
+  updated_at: string;
+  component_title?: string;
+  project_title?: string;
+  project_blago_id?: string;
+}
+
 export interface ComponentDetailResponse {
   component: ConveyorComponent;
   artifacts: ConveyorArtifact[];
   releases: ConveyorRelease[];
   issues: BlagoIssue[];
   linked_tasks?: Record<string, LinkedTaskSummary>;
+  pipeline?: ConveyorPipeline;
 }
 
 export interface ChatMessageFile {
@@ -356,5 +394,53 @@ export function stopMasterTime(componentId: string, note = "", minutes = 0) {
   return postJson<MasterTimeSummary>(
     `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time/stop`,
     { note, minutes },
+  );
+}
+
+export function listDashboardPipelines() {
+  return fetchJson<{ pipelines: ConveyorPipeline[] }>("/api/v1/conveyor/pipelines", { cache: "no-store" });
+}
+
+export function updatePipelineOptions(
+  componentId: string,
+  patch: {
+    prep_prd?: string;
+    prep_arch?: string;
+    prep_ux?: string;
+    prep_epics?: string;
+    docs_required?: boolean;
+  },
+) {
+  return patchJson<{ pipeline: ConveyorPipeline }>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/pipeline/options`,
+    patch,
+  );
+}
+
+export function transitionPipeline(
+  componentId: string,
+  payload: {
+    target_stage: PipelineStage;
+    note?: string;
+    run_automation?: boolean;
+  },
+) {
+  return postJson<{ pipeline: ConveyorPipeline }>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/pipeline/transition`,
+    payload,
+  );
+}
+
+export function approvePipeline(componentId: string, note = "") {
+  return postJson<{ pipeline: ConveyorPipeline }>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/pipeline/approve`,
+    { note },
+  );
+}
+
+export function rejectPipeline(componentId: string, returnTo: PipelineStage = "dev", reason = "") {
+  return postJson<{ pipeline: ConveyorPipeline }>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/pipeline/reject`,
+    { return_to: returnTo, reason },
   );
 }

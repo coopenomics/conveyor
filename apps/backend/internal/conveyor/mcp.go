@@ -430,4 +430,59 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 			return jsonResult(res)
 		},
 	)
+
+	// 12. blago_get_pipeline_state
+	mcpSrv.AddTool(
+		mcp.NewTool("blago_get_pipeline_state",
+			mcp.WithDescription("Get the current delivery pipeline state machine for a component: current strict stage (prep, dev, audit, docs, testnet, approval, prod, done), optional prep checkboxes, docs_required, audit_round, gate_status, and history."),
+			mcp.WithString("component_id", mcp.Required(), mcp.Description("Blagorost component ID.")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			compID, err := req.RequireString("component_id")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			comp, err := bridge.Store().GetComponent(ctx, strings.TrimSpace(compID))
+			if errors.Is(err, ErrNotFound) {
+				return mcp.NewToolResultError("component not found"), nil
+			}
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			p, err := bridge.Store().GetOrCreateComponentPipeline(ctx, comp)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(p)
+		},
+	)
+
+	// 13. blago_request_stage_transition
+	mcpSrv.AddTool(
+		mcp.NewTool("blago_request_stage_transition",
+			mcp.WithDescription("Request Master approval to move a component pipeline to the next strict stage (e.g. audit, docs, testnet, approval, prod, done). Sets gate_status=waiting_approval so the Master sees it on the Dashboard."),
+			mcp.WithString("component_id", mcp.Required(), mcp.Description("Blagorost component ID.")),
+			mcp.WithString("target_stage", mcp.Required(), mcp.Description("Next stage: dev, audit, docs, testnet, approval, prod, or done.")),
+			mcp.WithString("summary", mcp.Required(), mcp.Description("Short report for the Master explaining why the stage is ready to advance.")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			compID, err := req.RequireString("component_id")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			target, err := req.RequireString("target_stage")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			summary, err := req.RequireString("summary")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			p, err := bridge.RequestPipelineTransition(ctx, strings.TrimSpace(compID), PipelineStage(strings.TrimSpace(target)), summary)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(p)
+		},
+	)
 }

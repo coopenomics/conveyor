@@ -88,6 +88,15 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		c.JSON(http.StatusOK, cat)
 	})
 
+	g.GET("/pipelines", func(c *gin.Context) {
+		items, err := bridge.Store().ListDashboardPipelines(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"pipelines": items})
+	})
+
 	g.POST("/sync", func(c *gin.Context) {
 		var body struct {
 			Pull bool `json:"pull"`
@@ -199,13 +208,90 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		releases, _ := bridge.Store().ListReleases(c.Request.Context(), id)
 		issues := bridge.ListIssues("", id)
 		linkedTasks := bridge.LinkedTasksByBlagoIssue(c.Request.Context())
+		pipeline, _ := bridge.Store().GetOrCreateComponentPipeline(c.Request.Context(), comp)
 		c.JSON(http.StatusOK, gin.H{
 			"component":    comp,
 			"artifacts":    artifacts,
 			"releases":     releases,
 			"issues":       issues,
 			"linked_tasks": linkedTasks,
+			"pipeline":     pipeline,
 		})
+	})
+
+	g.PATCH("/components/:id/pipeline/options", func(c *gin.Context) {
+		id := c.Param("id")
+		var patch PipelineOptionsPatch
+		if err := c.ShouldBindJSON(&patch); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		p, err := bridge.UpdateComponentPipelineOptions(c.Request.Context(), id, patch)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"pipeline": p})
+	})
+
+	g.POST("/components/:id/pipeline/transition", func(c *gin.Context) {
+		id := c.Param("id")
+		var req TransitionPipelineRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		p, err := bridge.TransitionComponentPipeline(c.Request.Context(), id, req)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"pipeline": p})
+	})
+
+	g.POST("/components/:id/pipeline/approve", func(c *gin.Context) {
+		id := c.Param("id")
+		var body struct {
+			Note string `json:"note"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		p, err := bridge.ApproveComponentPipeline(c.Request.Context(), id, body.Note)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"pipeline": p})
+	})
+
+	g.POST("/components/:id/pipeline/reject", func(c *gin.Context) {
+		id := c.Param("id")
+		var body struct {
+			ReturnTo PipelineStage `json:"return_to"`
+			Reason   string        `json:"reason"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		p, err := bridge.RejectComponentPipeline(c.Request.Context(), id, body.ReturnTo, body.Reason)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"pipeline": p})
 	})
 
 	g.POST("/issues/:id/launch", func(c *gin.Context) {

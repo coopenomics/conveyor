@@ -93,6 +93,30 @@ CREATE TABLE IF NOT EXISTS conveyor_master_time_logs (
 
 CREATE INDEX IF NOT EXISTS idx_conveyor_master_time_component
 	ON conveyor_master_time_logs(component_blago_id);
+
+CREATE TABLE IF NOT EXISTS conveyor_pipelines (
+	id TEXT PRIMARY KEY,
+	component_blago_id TEXT NOT NULL,
+	release_id TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL,
+	stage TEXT NOT NULL DEFAULT 'prep',
+	gate_status TEXT NOT NULL DEFAULT 'open',
+	prep_prd TEXT NOT NULL DEFAULT 'none',
+	prep_arch TEXT NOT NULL DEFAULT 'none',
+	prep_ux TEXT NOT NULL DEFAULT 'none',
+	prep_epics TEXT NOT NULL DEFAULT 'none',
+	docs_required INTEGER NOT NULL DEFAULT 1,
+	audit_round INTEGER NOT NULL DEFAULT 0,
+	pending_target_stage TEXT NOT NULL DEFAULT '',
+	pending_summary TEXT NOT NULL DEFAULT '',
+	active_task_id TEXT NOT NULL DEFAULT '',
+	history_json TEXT NOT NULL DEFAULT '[]',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_conveyor_pipelines_component
+	ON conveyor_pipelines(component_blago_id);
 `
 
 // InitSchema idempotently creates all conveyor_* tables without touching upstream Kandev schema.

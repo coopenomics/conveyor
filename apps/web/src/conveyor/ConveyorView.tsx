@@ -26,11 +26,13 @@ import {
   type ChatMessageFile,
   type ComponentDetailResponse,
   type ConveyorArtifact,
+  type ConveyorPipeline,
   type ConveyorProject,
   type MeetingEntry,
   type PublishMode,
   type ReleaseStage,
   type SyncStatus,
+  approvePipeline,
   attachReleaseTask,
   createComponentRelease,
   createConveyorArtifact,
@@ -44,6 +46,7 @@ import {
   launchBlagoIssue,
   launchComponentOrchestrator,
   listConveyorProjects,
+  listDashboardPipelines,
   publishConveyorArtifact,
   syncConveyor,
   updateComponentRepos,
@@ -51,6 +54,7 @@ import {
 } from "./api";
 import { ConveyorMarkdown } from "./ConveyorMarkdown";
 import { MasterTimeWidget } from "./MasterTimeWidget";
+import { PipelineBar, stageLabel } from "./PipelineBar";
 
 type ComponentTab = "releases" | "artifacts" | "context" | "orchestrator";
 
@@ -90,6 +94,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const router = useRouter();
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [projects, setProjects] = useState<ConveyorProject[]>([]);
+  const [dashboardPipelines, setDashboardPipelines] = useState<ConveyorPipeline[]>([]);
   const [loadingTree, setLoadingTree] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -99,7 +104,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const [selectedCompId, setSelectedCompId] = useState<string>(componentId ?? "");
   const [detail, setDetail] = useState<ComponentDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [activeTab, setActiveTab] = useState<ComponentTab>("releases");
+  const [activeTab, setActiveTab] = useState<ComponentTab>("orchestrator");
 
   // Issue detail drawer/modal & launch modal
   const [selectedIssue, setSelectedIssue] = useState<BlagoIssue | null>(null);
@@ -143,12 +148,14 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const loadTree = useCallback(async () => {
     setLoadingTree(true);
     try {
-      const [st, pr, cat] = await Promise.all([
+      const [st, pr, cat, pipes] = await Promise.all([
         getConveyorStatus(),
         listConveyorProjects(),
         getConveyorCatalog().catch(() => null),
+        listDashboardPipelines().catch(() => ({ pipelines: [] })),
       ]);
       setStatus(st);
+      setDashboardPipelines(pipes.pipelines ?? []);
       if (cat) {
         setCatalog(cat);
         if (!launchWorkflowId && cat.workflows?.[0]) setLaunchWorkflowId(cat.workflows[0].id);
@@ -545,64 +552,155 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           {loadingTree ? (
             <div className="text-sm text-muted-foreground">Загрузка дерева Благороста...</div>
           ) : (
-            <div className="mx-auto flex max-w-5xl flex-col gap-3">
-              {filteredProjects.map((proj) => {
-                const comps = proj.components ?? [];
-                const isExpanded = search.trim() !== "" || expandedProjects[proj.blago_id];
-                return (
-                  <div key={proj.blago_id} className="rounded-lg border border-border bg-card">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedProjects((prev) => ({
-                          ...prev,
-                          [proj.blago_id]: !prev[proj.blago_id],
-                        }))
-                      }
-                      className="flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-muted/40"
-                    >
-                      {isExpanded ? (
-                        <IconChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      ) : (
-                        <IconChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      )}
-                      <IconFolder className="h-4 w-4 shrink-0 text-amber-500/80" />
-                      <span className="font-mono text-xs text-muted-foreground">#{proj.blago_id}</span>
-                      <span className="flex-1 truncate text-sm font-semibold">{proj.title}</span>
-                      <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                        {comps.length} комп.
-                      </span>
-                    </button>
-
-                    {isExpanded && comps.length > 0 && (
-                      <div className="grid grid-cols-1 gap-2 border-t border-border/70 p-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {comps.map((comp) => (
-                          <button
-                            key={comp.blago_id}
-                            type="button"
-                            onClick={() => handleSelectComponent(comp.blago_id)}
-                            className="flex flex-col items-start gap-1 rounded-md border border-border bg-background p-3 text-left transition-colors hover:border-primary hover:bg-primary/5"
-                          >
-                            <div className="flex w-full items-center justify-between gap-2">
-                              <span className="font-mono text-[11px] font-semibold text-primary">
-                                #{comp.blago_id}
-                              </span>
-                              <span
-                                className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${statusBadgeClass(
-                                  comp.status,
-                                )}`}
+            <div className="flex w-full flex-col gap-6">
+              {/* Active Pipelines Dashboard */}
+              {dashboardPipelines.length > 0 && (
+                <section>
+                  <div className="mb-3 flex items-center justify-between">
+                    <h2 className="text-sm font-semibold">
+                      Активные конвейеры ({dashboardPipelines.length})
+                    </h2>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                    {dashboardPipelines.map((p) => {
+                      const isWaiting = p.gate_status === "waiting_approval";
+                      return (
+                        <div
+                          key={p.id}
+                          className={`flex flex-col justify-between gap-3 rounded-lg border p-4 ${
+                            isWaiting
+                              ? "border-amber-500/60 bg-amber-500/5"
+                              : "border-border bg-card"
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectComponent(p.component_blago_id)}
+                                className="text-left hover:text-primary"
                               >
-                                {comp.status || "ACTIVE"}
+                                <div className="text-[11px] text-muted-foreground">
+                                  {p.project_title || `Проект #${p.project_blago_id}`}
+                                </div>
+                                <div className="text-sm font-semibold">
+                                  <span className="mr-1 font-mono text-xs text-primary">#{p.component_blago_id}</span>
+                                  {p.component_title || p.name}
+                                </div>
+                              </button>
+                              <span
+                                className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                  isWaiting
+                                    ? "border-amber-500/40 bg-amber-500/15 text-amber-500"
+                                    : "border-primary/40 bg-primary/10 text-primary"
+                                }`}
+                              >
+                                {stageLabel(p.stage)}
                               </span>
                             </div>
-                            <div className="line-clamp-2 text-xs font-medium text-foreground">{comp.title}</div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                            {isWaiting && p.pending_summary && (
+                              <p className="mt-2 text-xs text-amber-500">{p.pending_summary}</p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-xs">
+                            <span className="text-[11px] text-muted-foreground">
+                              {p.audit_round > 0 ? `Аудит: раунд ${p.audit_round}` : "В потоке"}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {isWaiting && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await approvePipeline(p.component_blago_id, "Одобрено с дашборда");
+                                      await loadTree();
+                                    } catch (err) {
+                                      setErrorMsg(err instanceof Error ? err.message : "Ошибка одобрения");
+                                    }
+                                  }}
+                                  className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+                                >
+                                  Одобрить
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleSelectComponent(p.component_blago_id)}
+                                className="rounded border border-border px-2.5 py-1 text-[11px] hover:border-primary hover:text-primary"
+                              >
+                                Открыть →
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
+                </section>
+              )}
+
+              {/* Full-width Projects -> Components directory */}
+              <section className="flex flex-col gap-3">
+                <h2 className="text-sm font-semibold">Все проекты и компоненты</h2>
+                {filteredProjects.map((proj) => {
+                  const comps = proj.components ?? [];
+                  const isExpanded = search.trim() !== "" || expandedProjects[proj.blago_id];
+                  return (
+                    <div key={proj.blago_id} className="rounded-lg border border-border bg-card">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedProjects((prev) => ({
+                            ...prev,
+                            [proj.blago_id]: !prev[proj.blago_id],
+                          }))
+                        }
+                        className="flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-muted/40"
+                      >
+                        {isExpanded ? (
+                          <IconChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <IconChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        )}
+                        <IconFolder className="h-4 w-4 shrink-0 text-amber-500/80" />
+                        <span className="font-mono text-xs text-muted-foreground">#{proj.blago_id}</span>
+                        <span className="flex-1 truncate text-sm font-semibold">{proj.title}</span>
+                        <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                          {comps.length} комп.
+                        </span>
+                      </button>
+
+                      {isExpanded && comps.length > 0 && (
+                        <div className="grid grid-cols-1 gap-2 border-t border-border/70 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                          {comps.map((comp) => (
+                            <button
+                              key={comp.blago_id}
+                              type="button"
+                              onClick={() => handleSelectComponent(comp.blago_id)}
+                              className="flex flex-col items-start gap-1 rounded-md border border-border bg-background p-3 text-left transition-colors hover:border-primary hover:bg-primary/5"
+                            >
+                              <div className="flex w-full items-center justify-between gap-2">
+                                <span className="font-mono text-[11px] font-semibold text-primary">
+                                  #{comp.blago_id}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${statusBadgeClass(
+                                    comp.status,
+                                  )}`}
+                                >
+                                  {comp.status || "ACTIVE"}
+                                </span>
+                              </div>
+                              <div className="line-clamp-2 text-xs font-medium text-foreground">{comp.title}</div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </section>
             </div>
           )}
         </div>
@@ -680,14 +778,14 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                 </div>
               </div>
 
-              {/* Tabs */}
+              {/* Tabs — Orchestrator first */}
               <div className="mt-4 -mb-4 flex flex-wrap gap-1 border-b border-border/60">
                 {(
                   [
+                    { id: "orchestrator", label: "Агент-оркестратор", icon: IconRobot },
                     { id: "releases", label: `Релизы и Задачи (${detail.issues.length})`, icon: IconRocket },
                     { id: "artifacts", label: `Артефакты (${detail.artifacts.length})`, icon: IconFileText },
                     { id: "context", label: "Контекст (Чаты и Звонки)", icon: IconMessageCircle },
-                    { id: "orchestrator", label: "Агент-оркестратор", icon: IconRobot },
                   ] as const
                 ).map((tab) => {
                   const Icon = tab.icon;
@@ -710,6 +808,16 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                 })}
               </div>
             </header>
+
+            {/* Continuous Horizontal Delivery Pipeline Bar (100% width) */}
+            {detail.pipeline && (
+              <PipelineBar
+                pipeline={detail.pipeline}
+                onUpdated={(nextPipeline) => setDetail((prev) => (prev ? { ...prev, pipeline: nextPipeline } : prev))}
+                onRunPrepPhase={(phase) => void handleLaunchBMAD(phase)}
+                onError={(msg) => setErrorMsg(msg)}
+              />
+            )}
 
             {/* Tab content */}
             <div className="flex-1 overflow-y-auto p-5">
@@ -1210,7 +1318,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
               )}
 
               {activeTab === "orchestrator" && (
-                <div className="flex max-w-3xl flex-col gap-5">
+                <div className="flex w-full flex-col gap-5">
                   {/* Component Orchestrator card */}
                   <div className="rounded-lg border border-border bg-card p-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1220,8 +1328,9 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                           <span>Агент-оркестратор компонента #{detail.component.blago_id}</span>
                         </div>
                         <p className="mt-1 text-xs text-muted-foreground">
-                          Оркестратор знает описание компонента, имеет доступ к MCP `/mcp/blago` (артефакты, чаты,
-                          релизы) и сам отправляет задачи в активный цех `TASKS` BLAGODEV.
+                          Оркестратор видит текущий этап конвейера сверху через MCP `blago_get_pipeline_state`,
+                          управляет задачами в `TASKS` и запрашивает твоё одобрение на переходах через
+                          `blago_request_stage_transition`.
                         </p>
                       </div>
                       <button
@@ -1259,38 +1368,6 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                     )}
                   </div>
 
-                  {/* Optional BMAD Phases */}
-                  <div className="rounded-lg border border-border bg-card p-5">
-                    <h3 className="text-sm font-semibold">Опциональные фазы BMAD</h3>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Любую фазу можно пропустить или запустить отдельно — агент создаст задачу в BLAGODEV с нужным
-                      скиллом и контекстом компонента.
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {(
-                        [
-                          { id: "prd", label: "1. Создать PRD" },
-                          { id: "arch", label: "2. Архитектура" },
-                          { id: "ux", label: "3. UX-дизайн" },
-                          { id: "epics", label: "4. Декомпозиция на эпики" },
-                          { id: "audit", label: "5. Аудит и правки (bmad-code-review)" },
-                          { id: "docs", label: "6. Документация (doc-shoot)" },
-                        ] as const
-                      ).map((ph) => (
-                        <button
-                          key={ph.id}
-                          type="button"
-                          disabled={orchBusy}
-                          onClick={() => void handleLaunchBMAD(ph.id)}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:border-primary hover:text-primary disabled:opacity-50"
-                        >
-                          <IconPlayerPlay className="h-3.5 w-3.5" />
-                          <span>{ph.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
                   {/* Component Repositories binding */}
                   <div className="rounded-lg border border-border bg-card p-5">
                     <div className="flex items-center justify-between">
@@ -1301,9 +1378,10 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                       {savingRepos && <span className="text-xs text-muted-foreground">Сохранение...</span>}
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Выбранные репозитории автоматически подставляются при запуске задач этого компонента в BLAGODEV.
+                      Выбранные репозитории автоматически подставляются при запуске Оркестратора, задач и автоматизаций
+                      этапов конвейера (Аудит, Документация, Тестнет, Прод).
                     </p>
-                    <div className="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3">
+                    <div className="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
                       {(catalog?.repositories ?? []).map((repo) => {
                         const checked = detail.component.repo_ids?.includes(repo.id) ?? false;
                         return (
