@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -31,6 +32,10 @@ func Attach(
 	}
 	RegisterRoutes(router, bridge)
 
+	if strings.TrimSpace(os.Getenv("CONVEYOR_BLAGO_MCP_DISABLE")) != "1" && strings.TrimSpace(os.Getenv("CONVEYOR_BLAGO_MCP_URL")) == "" {
+		_ = os.Setenv("CONVEYOR_BLAGO_MCP_URL", "http://127.0.0.1:38431/mcp/blago")
+	}
+
 	bridgeCtx := ctx
 	var wg sync.WaitGroup
 	if addRestoreCleanup != nil {
@@ -55,6 +60,13 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 	if router == nil || bridge == nil {
 		return
 	}
+
+	// Mount embedded Blago MCP server (Streamable HTTP) at /mcp/blago
+	mcpHandler := NewBlagoMCPHandler(bridge)
+	router.Any("/mcp/blago", func(c *gin.Context) {
+		mcpHandler.ServeHTTP(c.Writer, c.Request)
+	})
+
 	g := router.Group("/api/v1/conveyor")
 
 	g.GET("/status", func(c *gin.Context) {
@@ -99,6 +111,52 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			"project":   proj,
 			"artifacts": artifacts,
 		})
+	})
+
+	g.GET("/projects/:id/chat", func(c *gin.Context) {
+		id := c.Param("id")
+		days := 7
+		if raw := strings.TrimSpace(c.Query("days")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil {
+				days = n
+			}
+		}
+		query := c.Query("q")
+		aclUser := c.Query("user")
+		msgs, err := bridge.QueryProjectChat(c.Request.Context(), id, days, query, aclUser)
+		if errors.Is(err, ErrAccessDenied) {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "project not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"project_id": id, "days": days, "messages": msgs})
+	})
+
+	g.GET("/projects/:id/meetings", func(c *gin.Context) {
+		id := c.Param("id")
+		meetingName := c.Query("name")
+		aclUser := c.Query("user")
+		meetings, err := bridge.ListProjectMeetings(c.Request.Context(), id, meetingName, aclUser)
+		if errors.Is(err, ErrAccessDenied) {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "project not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"project_id": id, "meetings": meetings})
 	})
 
 	g.GET("/components", func(c *gin.Context) {

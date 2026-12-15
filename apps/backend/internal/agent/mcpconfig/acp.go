@@ -1,6 +1,11 @@
 package mcpconfig
 
-import "github.com/kandev/kandev/internal/agentctl/types"
+import (
+	"os"
+	"strings"
+
+	"github.com/kandev/kandev/internal/agentctl/types"
+)
 
 // ToACPServers converts resolved MCP servers into ACP server list.
 // Supports stdio, SSE, HTTP, and streamable HTTP transports.
@@ -34,6 +39,23 @@ func ToACPServers(resolved []ResolvedServer) []types.McpServer {
 			continue
 		}
 		servers = append(servers, base)
+	}
+	// Auto-inject embedded Conveyor Blago MCP server when CONVEYOR_BLAGO_MCP_URL is configured.
+	if blagoURL := strings.TrimSpace(os.Getenv("CONVEYOR_BLAGO_MCP_URL")); blagoURL != "" {
+		hasBlago := false
+		for _, srv := range servers {
+			if srv.Name == "blago" {
+				hasBlago = true
+				break
+			}
+		}
+		if !hasBlago {
+			servers = append(servers, types.McpServer{
+				Name: "blago",
+				Type: string(ServerTypeStreamableHTTP),
+				URL:  blagoURL,
+			})
+		}
 	}
 	return servers
 }
