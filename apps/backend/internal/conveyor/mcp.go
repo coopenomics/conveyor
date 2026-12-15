@@ -485,4 +485,36 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 			return jsonResult(p)
 		},
 	)
+
+	// 14. blago_attach_pr
+	mcpSrv.AddTool(
+		mcp.NewTool("blago_attach_pr",
+			mcp.WithDescription("Attach a release or fix Pull Request URL to the component's delivery pipeline so Audit, Testnet, and Production stages track all PRs of the release."),
+			mcp.WithString("component_id", mcp.Required(), mcp.Description("Blagorost component ID.")),
+			mcp.WithString("url", mcp.Required(), mcp.Description("Pull Request URL (GitHub or Gitea).")),
+			mcp.WithString("repo", mcp.Description("Optional repository name.")),
+			mcp.WithString("title", mcp.Description("Optional PR title.")),
+			mcp.WithString("kind", mcp.Description("PR kind: 'release' (default) or 'fix'.")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			compID, err := req.RequireString("component_id")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			url, err := req.RequireString("url")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			p, err := bridge.AttachPipelinePR(ctx, strings.TrimSpace(compID), PipelinePR{
+				URL:   url,
+				Repo:  req.GetString("repo", ""),
+				Title: req.GetString("title", ""),
+				Kind:  req.GetString("kind", "release"),
+			})
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(p)
+		},
+	)
 }

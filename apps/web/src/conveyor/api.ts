@@ -160,6 +160,14 @@ export interface PipelineHistoryEntry {
   task_id?: string;
 }
 
+export interface PipelinePR {
+  url: string;
+  repo?: string;
+  title?: string;
+  kind: "release" | "fix";
+  created_at: string;
+}
+
 export interface ConveyorPipeline {
   id: string;
   component_blago_id: string;
@@ -176,6 +184,7 @@ export interface ConveyorPipeline {
   pending_target_stage: string;
   pending_summary: string;
   active_task_id: string;
+  prs?: PipelinePR[];
   history: PipelineHistoryEntry[];
   created_at: string;
   updated_at: string;
@@ -442,5 +451,15 @@ export function rejectPipeline(componentId: string, returnTo: PipelineStage = "d
   return postJson<{ pipeline: ConveyorPipeline }>(
     `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/pipeline/reject`,
     { return_to: returnTo, reason },
+  );
+}
+
+export function attachPipelinePR(
+  componentId: string,
+  pr: { url: string; repo?: string; title?: string; kind?: "release" | "fix" },
+) {
+  return postJson<{ pipeline: ConveyorPipeline }>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/pipeline/prs`,
+    pr,
   );
 }

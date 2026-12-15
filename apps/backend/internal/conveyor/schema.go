@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS conveyor_pipelines (
 	pending_target_stage TEXT NOT NULL DEFAULT '',
 	pending_summary TEXT NOT NULL DEFAULT '',
 	active_task_id TEXT NOT NULL DEFAULT '',
+	prs_json TEXT NOT NULL DEFAULT '[]',
 	history_json TEXT NOT NULL DEFAULT '[]',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
@@ -127,5 +128,7 @@ func InitSchema(db *sqlx.DB) error {
 	if _, err := db.Exec(schemaDDL); err != nil {
 		return fmt.Errorf("conveyor: init schema: %w", err)
 	}
+	// Additive column migrations for existing databases (ignore duplicate column errors).
+	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN prs_json TEXT NOT NULL DEFAULT '[]'`)
 	return nil
 }

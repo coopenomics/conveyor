@@ -5,8 +5,10 @@ import {
   IconArrowRight,
   IconCheck,
   IconExternalLink,
+  IconGitPullRequest,
   IconHistory,
   IconPlayerPlay,
+  IconPlus,
   IconRefresh,
   IconShieldCheck,
 } from "@tabler/icons-react";
@@ -15,6 +17,7 @@ import {
   type ConveyorPipeline,
   type PipelineStage,
   approvePipeline,
+  attachPipelinePR,
   rejectPipeline,
   transitionPipeline,
   updatePipelineOptions,
@@ -57,6 +60,9 @@ export function PipelineBar({
   const [busy, setBusy] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [showRejectBox, setShowRejectBox] = useState(false);
+  const [showPRForm, setShowPRForm] = useState(false);
+  const [prUrl, setPrUrl] = useState("");
+  const [prKind, setPrKind] = useState<"release" | "fix">("release");
 
   const currentIdx = STRICT_STAGES.findIndex((s) => s.id === pipeline.stage);
 
@@ -124,6 +130,24 @@ export function PipelineBar({
       onUpdated(res.pipeline);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Не удалось вернуть конвейер");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAttachPR = async () => {
+    if (!prUrl.trim()) return;
+    setBusy(true);
+    try {
+      const res = await attachPipelinePR(pipeline.component_blago_id, {
+        url: prUrl.trim(),
+        kind: prKind,
+      });
+      setPrUrl("");
+      setShowPRForm(false);
+      onUpdated(res.pipeline);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Не удалось привязать PR");
     } finally {
       setBusy(false);
     }
@@ -433,6 +457,69 @@ export function PipelineBar({
           </button>
         </div>
       )}
+
+      {/* PRs row (release PRs & fix PRs) */}
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+          <IconGitPullRequest className="h-3.5 w-3.5" />
+          <span>PR релиза ({pipeline.prs?.length ?? 0}):</span>
+        </span>
+        {(pipeline.prs ?? []).map((pr, i) => (
+          <a
+            key={i}
+            href={pr.url}
+            target="_blank"
+            rel="noreferrer"
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] hover:opacity-80 ${
+              pr.kind === "fix"
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
+                : "border-primary/40 bg-primary/10 text-primary"
+            }`}
+          >
+            <span className="uppercase text-[9px] font-semibold">{pr.kind}</span>
+            <span className="max-w-[200px] truncate">{pr.title || pr.url.replace(/^https?:\/\//, "")}</span>
+          </a>
+        ))}
+        <button
+          type="button"
+          onClick={() => setShowPRForm((v) => !v)}
+          className="inline-flex items-center gap-0.5 rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary hover:text-primary"
+        >
+          <IconPlus className="h-3 w-3" />
+          <span>PR</span>
+        </button>
+
+        {showPRForm && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={prKind}
+              onChange={(e) => setPrKind(e.target.value as "release" | "fix")}
+              className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px]"
+            >
+              <option value="release">release</option>
+              <option value="fix">fix</option>
+            </select>
+            <input
+              type="url"
+              value={prUrl}
+              onChange={(e) => setPrUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && prUrl.trim()) void handleAttachPR();
+              }}
+              placeholder="https://github.com/.../pull/123"
+              className="w-64 rounded border border-border bg-background px-2 py-0.5 text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={busy || !prUrl.trim()}
+              onClick={() => void handleAttachPR()}
+              className="rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
+            >
+              Привязать
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Collapsible history */}
       {pipeline.history && pipeline.history.length > 0 && (

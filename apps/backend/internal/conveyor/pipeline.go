@@ -51,6 +51,15 @@ type PipelineHistoryEntry struct {
 	TaskID    string `json:"task_id,omitempty"`
 }
 
+// PipelinePR links a release or fix Pull Request to a component pipeline.
+type PipelinePR struct {
+	URL       string `json:"url"`
+	Repo      string `json:"repo,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Kind      string `json:"kind"` // "release" | "fix"
+	CreatedAt string `json:"created_at"`
+}
+
 // Pipeline is the stateful delivery machine for a component (or its active release).
 type Pipeline struct {
 	ID                 string                 `db:"id" json:"id"`
@@ -68,6 +77,8 @@ type Pipeline struct {
 	PendingTargetStage string                 `db:"pending_target_stage" json:"pending_target_stage"`
 	PendingSummary     string                 `db:"pending_summary" json:"pending_summary"`
 	ActiveTaskID       string                 `db:"active_task_id" json:"active_task_id"`
+	PRsJSON            string                 `db:"prs_json" json:"-"`
+	PRs                []PipelinePR           `db:"-" json:"prs"`
 	HistoryJSON        string                 `db:"history_json" json:"-"`
 	History            []PipelineHistoryEntry `db:"-" json:"history"`
 	CreatedAt          string                 `db:"created_at" json:"created_at"`
@@ -104,8 +115,31 @@ func encodeHistory(entries []PipelineHistoryEntry) string {
 	return string(b)
 }
 
+func decodePRs(raw string) []PipelinePR {
+	if strings.TrimSpace(raw) == "" {
+		return []PipelinePR{}
+	}
+	var out []PipelinePR
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []PipelinePR{}
+	}
+	return out
+}
+
+func encodePRs(items []PipelinePR) string {
+	if items == nil {
+		items = []PipelinePR{}
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
 func (s *Store) hydratePipeline(p *Pipeline) {
 	p.History = decodeHistory(p.HistoryJSON)
+	p.PRs = decodePRs(p.PRsJSON)
 }
 
 // GetOrCreateComponentPipeline returns the active pipeline for a component, creating one in `prep` if absent.
@@ -114,7 +148,7 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 	err := s.reader.GetContext(ctx, &p, `
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, history_json,
+		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
 		WHERE component_blago_id = ?
@@ -149,6 +183,8 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 		PrepEpics:        "none",
 		DocsRequired:     true,
 		AuditRound:       0,
+		PRsJSON:          "[]",
+		PRs:              []PipelinePR{},
 		HistoryJSON:      encodeHistory(hist),
 		History:          hist,
 		CreatedAt:        now,
@@ -158,12 +194,12 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 		INSERT INTO conveyor_pipelines (
 			id, component_blago_id, release_id, name, stage, gate_status,
 			prep_prd, prep_arch, prep_ux, prep_epics, docs_required, audit_round,
-			pending_target_stage, pending_summary, active_task_id, history_json,
+			pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, created.ID, created.ComponentBlagoID, created.ReleaseID, created.Name, created.Stage, created.GateStatus,
 		created.PrepPRD, created.PrepArch, created.PrepUX, created.PrepEpics, 1, created.AuditRound,
-		created.PendingTargetStage, created.PendingSummary, created.ActiveTaskID, created.HistoryJSON,
+		created.PendingTargetStage, created.PendingSummary, created.ActiveTaskID, created.PRsJSON, created.HistoryJSON,
 		created.CreatedAt, created.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -177,7 +213,7 @@ func (s *Store) GetPipeline(ctx context.Context, id string) (*Pipeline, error) {
 	err := s.reader.GetContext(ctx, &p, `
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, history_json,
+		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines WHERE id = ?
 	`, id)
@@ -195,6 +231,7 @@ func (s *Store) GetPipeline(ctx context.Context, id string) (*Pipeline, error) {
 func (s *Store) SavePipeline(ctx context.Context, p *Pipeline) error {
 	p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	p.HistoryJSON = encodeHistory(p.History)
+	p.PRsJSON = encodePRs(p.PRs)
 	docsInt := 0
 	if p.DocsRequired {
 		docsInt = 1
@@ -204,12 +241,12 @@ func (s *Store) SavePipeline(ctx context.Context, p *Pipeline) error {
 		SET release_id = ?, name = ?, stage = ?, gate_status = ?,
 		    prep_prd = ?, prep_arch = ?, prep_ux = ?, prep_epics = ?,
 		    docs_required = ?, audit_round = ?, pending_target_stage = ?,
-		    pending_summary = ?, active_task_id = ?, history_json = ?, updated_at = ?
+		    pending_summary = ?, active_task_id = ?, prs_json = ?, history_json = ?, updated_at = ?
 		WHERE id = ?
 	`, p.ReleaseID, p.Name, p.Stage, p.GateStatus,
 		p.PrepPRD, p.PrepArch, p.PrepUX, p.PrepEpics,
 		docsInt, p.AuditRound, p.PendingTargetStage,
-		p.PendingSummary, p.ActiveTaskID, p.HistoryJSON, p.UpdatedAt, p.ID)
+		p.PendingSummary, p.ActiveTaskID, p.PRsJSON, p.HistoryJSON, p.UpdatedAt, p.ID)
 	return err
 }
 
@@ -219,7 +256,7 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 	err := s.reader.SelectContext(ctx, &items, `
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, history_json,
+		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
 		WHERE stage != 'done'
@@ -500,11 +537,64 @@ func (b *BlagoBridge) RejectComponentPipeline(ctx context.Context, componentID s
 	})
 }
 
+// AttachPipelinePR links a release or fix PR URL to a component pipeline (idempotent by URL).
+func (b *BlagoBridge) AttachPipelinePR(ctx context.Context, componentID string, pr PipelinePR) (*Pipeline, error) {
+	pr.URL = strings.TrimSpace(pr.URL)
+	if pr.URL == "" {
+		return nil, fmt.Errorf("conveyor: PR url is required")
+	}
+	if pr.Kind != "fix" {
+		pr.Kind = "release"
+	}
+	if pr.CreatedAt == "" {
+		pr.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	comp, err := b.store.GetComponent(ctx, componentID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := b.store.GetOrCreateComponentPipeline(ctx, comp)
+	if err != nil {
+		return nil, err
+	}
+	exists := false
+	for i := range p.PRs {
+		if strings.EqualFold(p.PRs[i].URL, pr.URL) {
+			p.PRs[i] = pr
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		p.PRs = append(p.PRs, pr)
+	}
+	p.History = append(p.History, PipelineHistoryEntry{
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Actor:     "conveyor",
+		Action:    "attach_pr",
+		ToStage:   string(p.Stage),
+		Note:      fmt.Sprintf("[%s] %s", pr.Kind, pr.URL),
+	})
+	if err := b.store.SavePipeline(ctx, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
 // triggerStageAutomation automatically starts the stage-specific BLAGODEV agent on stage entry.
 func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Component, p *Pipeline, stage PipelineStage) (string, error) {
 	deps := b.runtimeDeps()
 	if deps.TaskSvc == nil {
 		return "", nil
+	}
+
+	prListText := "Привязанных PR пока нет — создай релизный PR в репозитории компонента и зарегистрируй его через MCP `blago_attach_pr`."
+	if len(p.PRs) > 0 {
+		var lines []string
+		for _, pr := range p.PRs {
+			lines = append(lines, fmt.Sprintf("- [%s] %s (%s)", pr.Kind, pr.URL, pr.Title))
+		}
+		prListText = "Привязанные PR релиза:\n" + strings.Join(lines, "\n")
 	}
 
 	var title, prompt, preferredRole string
@@ -513,11 +603,11 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 		title = fmt.Sprintf("[Аудит #%d · #%s] %s", p.AuditRound, comp.BlagoID, comp.Title)
 		preferredRole = "аудитор"
 		prompt = fmt.Sprintf(
-			"Автоматический этап конвейера: **Аудит и правки (раунд %d)** для компонента **#%s %s**.\n\n"+
-				"1. Используй скиллы `bmad-code-review` и `bmad-review-edge-case-hunter`.\n"+
+			"Автоматический этап конвейера: **Аудит и правки (раунд %d)** для компонента **#%s %s**.\n\n%s\n\n"+
+				"1. Используй скиллы `bmad-code-review` и `bmad-review-edge-case-hunter` для проверки привязанных PR.\n"+
 				"2. Проверь диффы, тайпчеки и тесты в репозиториях компонента.\n"+
-				"3. Если нашёл дефекты — опиши их и запроси возврат или внеси правки. Если всё чисто — вызови MCP `blago_request_stage_transition` для перехода на следующий этап.",
-			p.AuditRound, comp.BlagoID, comp.Title,
+				"3. Если вносишь правки — оформи fix-PR и зарегистрируй его через `blago_attach_pr` (`kind: \"fix\"`). Если всё чисто — вызови MCP `blago_request_stage_transition` для перехода на следующий этап.",
+			p.AuditRound, comp.BlagoID, comp.Title, prListText,
 		)
 	case PipeDocs:
 		title = fmt.Sprintf("[Документация · #%s] %s", comp.BlagoID, comp.Title)
