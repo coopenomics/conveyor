@@ -93,11 +93,65 @@ export interface BlagoIssue {
   updated_at: string;
 }
 
+export interface LinkedTaskSummary {
+  task_id: string;
+  identifier: string;
+  external_id: string;
+  state: string;
+  workflow_id: string;
+  title: string;
+  updated_at: string;
+}
+
+export interface CatalogWorkspace {
+  id: string;
+  name: string;
+}
+
+export interface CatalogRepository {
+  id: string;
+  workspace_id: string;
+  name: string;
+  local_path: string;
+  default_branch: string;
+}
+
+export interface CatalogWorkflow {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+}
+
+export interface CatalogAgentProfile {
+  id: string;
+  agent_id: string;
+  name: string;
+  model: string;
+}
+
+export interface CatalogResponse {
+  workspaces: CatalogWorkspace[];
+  repositories: CatalogRepository[];
+  workflows: CatalogWorkflow[];
+  agent_profiles: CatalogAgentProfile[];
+}
+
+export interface LaunchResult {
+  task_id: string;
+  identifier: string;
+  external_id: string;
+  state: string;
+  url: string;
+  reused: boolean;
+}
+
 export interface ComponentDetailResponse {
   component: ConveyorComponent;
   artifacts: ConveyorArtifact[];
   releases: ConveyorRelease[];
   issues: BlagoIssue[];
+  linked_tasks?: Record<string, LinkedTaskSummary>;
 }
 
 export interface ChatMessageFile {
@@ -215,4 +269,51 @@ export function getProjectMeetings(projectId: string, name = "") {
     `/api/v1/conveyor/projects/${encodeURIComponent(projectId)}/meetings${qs}`,
     { cache: "no-store" },
   );
+}
+
+export function getConveyorCatalog() {
+  return fetchJson<CatalogResponse>("/api/v1/conveyor/catalog", { cache: "no-store" });
+}
+
+export function updateComponentRepos(componentId: string, repoIds: string[]) {
+  return patchJson<{ component: ConveyorComponent }>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/repos`,
+    { repo_ids: repoIds },
+  );
+}
+
+export function launchBlagoIssue(
+  issueId: string,
+  payload: {
+    workspace_id?: string;
+    repository_ids?: string[];
+    workflow_id?: string;
+    agent_profile_id?: string;
+    release_id?: string;
+  },
+) {
+  return postJson<LaunchResult>(`/api/v1/conveyor/issues/${encodeURIComponent(issueId)}/launch`, payload);
+}
+
+export function launchComponentOrchestrator(
+  componentId: string,
+  payload: {
+    workspace_id?: string;
+    agent_profile_id?: string;
+    workflow_id?: string;
+  },
+) {
+  return postJson<LaunchResult>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/orchestrator`, payload);
+}
+
+export function launchBMADPhase(
+  componentId: string,
+  payload: {
+    phase: "prd" | "arch" | "ux" | "epics" | "docs";
+    workspace_id?: string;
+    agent_profile_id?: string;
+    workflow_id?: string;
+  },
+) {
+  return postJson<LaunchResult>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/bmad-phase`, payload);
 }

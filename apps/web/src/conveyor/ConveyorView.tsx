@@ -4,10 +4,12 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconCloudUpload,
+  IconExternalLink,
   IconFileText,
   IconFolder,
   IconGitBranch,
   IconMessageCircle,
+  IconPlayerPlay,
   IconPlus,
   IconRefresh,
   IconRobot,
@@ -19,6 +21,7 @@ import {
 import { useRouter } from "@/lib/routing/client-router";
 import {
   type BlagoIssue,
+  type CatalogResponse,
   type ChatMessageFile,
   type ComponentDetailResponse,
   type ConveyorArtifact,
@@ -32,12 +35,17 @@ import {
   createConveyorArtifact,
   getArtifactDetail,
   getComponentDetail,
+  getConveyorCatalog,
   getConveyorStatus,
   getProjectChat,
   getProjectMeetings,
+  launchBMADPhase,
+  launchBlagoIssue,
+  launchComponentOrchestrator,
   listConveyorProjects,
   publishConveyorArtifact,
   syncConveyor,
+  updateComponentRepos,
   updateReleaseStage,
 } from "./api";
 import { ConveyorMarkdown } from "./ConveyorMarkdown";
@@ -91,8 +99,20 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [activeTab, setActiveTab] = useState<ComponentTab>("releases");
 
-  // Issue detail drawer/modal
+  // Issue detail drawer/modal & launch modal
   const [selectedIssue, setSelectedIssue] = useState<BlagoIssue | null>(null);
+  const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
+  const [launchModalIssue, setLaunchModalIssue] = useState<BlagoIssue | null>(null);
+  const [launchRepoId, setLaunchRepoId] = useState("");
+  const [launchWorkflowId, setLaunchWorkflowId] = useState("");
+  const [launchProfileId, setLaunchProfileId] = useState("");
+  const [launchReleaseId, setLaunchReleaseId] = useState("");
+  const [launching, setLaunching] = useState(false);
+
+  // Orchestrator & component repos state
+  const [orchProfileId, setOrchProfileId] = useState("");
+  const [orchBusy, setOrchBusy] = useState(false);
+  const [savingRepos, setSavingRepos] = useState(false);
 
   // Artifact viewer & creator state
   const [selectedArtifact, setSelectedArtifact] = useState<ConveyorArtifact | null>(null);
@@ -121,8 +141,23 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const loadTree = useCallback(async () => {
     setLoadingTree(true);
     try {
-      const [st, pr] = await Promise.all([getConveyorStatus(), listConveyorProjects()]);
+      const [st, pr, cat] = await Promise.all([
+        getConveyorStatus(),
+        listConveyorProjects(),
+        getConveyorCatalog().catch(() => null),
+      ]);
       setStatus(st);
+      if (cat) {
+        setCatalog(cat);
+        if (!launchWorkflowId && cat.workflows?.[0]) setLaunchWorkflowId(cat.workflows[0].id);
+        const prefProfile =
+          cat.agent_profiles?.find((p) => p.name.includes("PRD") || p.model.toLowerCase().includes("gemini")) ??
+          cat.agent_profiles?.[0];
+        if (prefProfile) {
+          if (!launchProfileId) setLaunchProfileId(prefProfile.id);
+          if (!orchProfileId) setOrchProfileId(prefProfile.id);
+        }
+      }
       const sortedProjects = (pr.projects ?? []).map((p) => ({
         ...p,
         components: [...(p.components ?? [])].sort((a, b) => compareDescId(a.blago_id, b.blago_id)),
@@ -325,6 +360,84 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
       await loadComponent(detail.component.blago_id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Не удалось привязать задачу к релизу");
+    }
+  };
+
+  const openLaunchModal = (iss: BlagoIssue) => {
+    setLaunchModalIssue(iss);
+    const defaultRepo = detail?.component.repo_ids?.[0] ?? catalog?.repositories?.[0]?.id ?? "";
+    setLaunchRepoId(defaultRepo);
+    setLaunchReleaseId(detail?.releases?.[0]?.id ?? "");
+  };
+
+  const handleLaunchIssue = async () => {
+    if (!launchModalIssue) return;
+    setLaunching(true);
+    setErrorMsg(null);
+    try {
+      const res = await launchBlagoIssue(launchModalIssue.id, {
+        repository_ids: launchRepoId ? [launchRepoId] : undefined,
+        workflow_id: launchWorkflowId || undefined,
+        agent_profile_id: launchProfileId || undefined,
+        release_id: launchReleaseId || undefined,
+      });
+      setLaunchModalIssue(null);
+      router.push(res.url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить задачу в BLAGODEV");
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const handleLaunchOrchestrator = async () => {
+    if (!detail) return;
+    setOrchBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await launchComponentOrchestrator(detail.component.blago_id, {
+        agent_profile_id: orchProfileId || undefined,
+        workflow_id: launchWorkflowId || undefined,
+      });
+      router.push(res.url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить Агента-оркестратора");
+    } finally {
+      setOrchBusy(false);
+    }
+  };
+
+  const handleLaunchBMAD = async (phase: "prd" | "arch" | "ux" | "epics" | "docs") => {
+    if (!detail) return;
+    setOrchBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await launchBMADPhase(detail.component.blago_id, {
+        phase,
+        agent_profile_id: orchProfileId || undefined,
+        workflow_id: launchWorkflowId || undefined,
+      });
+      router.push(res.url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить фазу BMAD");
+    } finally {
+      setOrchBusy(false);
+    }
+  };
+
+  const handleToggleComponentRepo = async (repoId: string) => {
+    if (!detail) return;
+    setSavingRepos(true);
+    setErrorMsg(null);
+    try {
+      const current = detail.component.repo_ids ?? [];
+      const next = current.includes(repoId) ? current.filter((r) => r !== repoId) : [...current, repoId];
+      await updateComponentRepos(detail.component.blago_id, next);
+      await loadComponent(detail.component.blago_id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось обновить репозитории компонента");
+    } finally {
+      setSavingRepos(false);
     }
   };
 
@@ -664,13 +777,14 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                 <th className="px-3 py-2 font-medium">ID</th>
                                 <th className="px-3 py-2 font-medium">Задача</th>
                                 <th className="px-3 py-2 font-medium">Статус</th>
-                                <th className="px-3 py-2 font-medium">Приоритет</th>
+                                <th className="px-3 py-2 font-medium">BLAGODEV</th>
                                 <th className="px-3 py-2 font-medium">Субмастер</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-border">
                               {detail.issues.map((iss) => {
                                 const isSel = selectedIssue?.id === iss.id;
+                                const linked = detail.linked_tasks?.[iss.id];
                                 return (
                                   <tr
                                     key={iss.id}
@@ -692,7 +806,30 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                         {iss.status}
                                       </span>
                                     </td>
-                                    <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{iss.priority}</td>
+                                    <td
+                                      className="whitespace-nowrap px-3 py-2"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      {linked ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => router.push(`/tasks/${linked.task_id}`)}
+                                          className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500 hover:bg-emerald-500/20"
+                                        >
+                                          <IconExternalLink className="h-3 w-3" />
+                                          <span>{linked.state || "Открыть"}</span>
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => openLaunchModal(iss)}
+                                          className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[10px] text-muted-foreground hover:border-primary hover:text-primary"
+                                        >
+                                          <IconPlayerPlay className="h-3 w-3" />
+                                          <span>В работу</span>
+                                        </button>
+                                      )}
+                                    </td>
                                     <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{iss.submaster}</td>
                                   </tr>
                                 );
@@ -732,10 +869,31 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                           </div>
 
                           <div className="max-h-[60vh] overflow-y-auto p-4">
-                            <div className="mb-3 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
-                              <span>Приоритет: {selectedIssue.priority || "—"}</span>
-                              <span>·</span>
-                              <span>Субмастер: {selectedIssue.submaster || "—"}</span>
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                              <div className="flex items-center gap-2">
+                                <span>Приоритет: {selectedIssue.priority || "—"}</span>
+                                <span>·</span>
+                                <span>Субмастер: {selectedIssue.submaster || "—"}</span>
+                              </div>
+                              {detail.linked_tasks?.[selectedIssue.id] ? (
+                                <button
+                                  type="button"
+                                  onClick={() => router.push(`/tasks/${detail.linked_tasks![selectedIssue.id].task_id}`)}
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
+                                >
+                                  <IconExternalLink className="h-3.5 w-3.5" />
+                                  <span>Открыть в BLAGODEV</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openLaunchModal(selectedIssue)}
+                                  className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
+                                >
+                                  <IconPlayerPlay className="h-3.5 w-3.5" />
+                                  <span>Запустить в BLAGODEV</span>
+                                </button>
+                              )}
                             </div>
 
                             <ConveyorMarkdown content={selectedIssue.description || "(Описание не заполнено)"} stripFrontmatter={false} />
@@ -1022,24 +1180,120 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
               )}
 
               {activeTab === "orchestrator" && (
-                <div className="flex max-w-2xl flex-col gap-4">
-                  <div className="rounded-lg border border-border bg-card p-4">
-                    <div className="flex items-center gap-2 text-sm font-semibold">
-                      <IconRobot className="h-4 w-4 text-primary" />
-                      <span>Агент-оркестратор компонента #{detail.component.blago_id}</span>
+                <div className="flex max-w-3xl flex-col gap-5">
+                  {/* Component Orchestrator card */}
+                  <div className="rounded-lg border border-border bg-card p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2 text-sm font-semibold">
+                          <IconRobot className="h-4 w-4 text-primary" />
+                          <span>Агент-оркестратор компонента #{detail.component.blago_id}</span>
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Оркестратор знает описание компонента, имеет доступ к MCP `/mcp/blago` (артефакты, чаты,
+                          релизы) и сам отправляет задачи в активный цех `TASKS` BLAGODEV.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={orchBusy}
+                        onClick={() => void handleLaunchOrchestrator()}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                      >
+                        <IconRobot className="h-3.5 w-3.5" />
+                        <span>
+                          {detail.component.coordinator_id
+                            ? "Открыть чат Оркестратора"
+                            : orchBusy
+                              ? "Запуск..."
+                              : "Запустить Оркестратора"}
+                        </span>
+                      </button>
                     </div>
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      Привязка нативного координатора Kandev и запуск фаз BMAD (PRD → Архитектура → Дизайн →
-                      Декомпозиция → Релиз) подключаются в Эпике 5 (5E3-5).
+
+                    {catalog && catalog.agent_profiles.length > 0 && (
+                      <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border/60 pt-3 text-xs">
+                        <label className="text-muted-foreground">Профиль агента:</label>
+                        <select
+                          value={orchProfileId}
+                          onChange={(e) => setOrchProfileId(e.target.value)}
+                          className="rounded border border-border bg-background px-2.5 py-1 text-xs"
+                        >
+                          {catalog.agent_profiles.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} {p.model ? `(${p.model})` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Optional BMAD Phases */}
+                  <div className="rounded-lg border border-border bg-card p-5">
+                    <h3 className="text-sm font-semibold">Опциональные фазы BMAD</h3>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Любую фазу можно пропустить или запустить отдельно — агент создаст задачу в BLAGODEV с нужным
+                      скиллом и контекстом компонента.
                     </p>
-                    <div className="mt-3 flex flex-wrap gap-2 text-xs">
-                      <span className="flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1">
-                        <IconGitBranch className="h-3.5 w-3.5 text-muted-foreground" />
-                        Репозиториев: {detail.component.repo_ids?.length ?? 0}
-                      </span>
-                      <span className="rounded border border-border bg-background px-2.5 py-1">
-                        Coordinator ID: {detail.component.coordinator_id || "не назначен"}
-                      </span>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {(
+                        [
+                          { id: "prd", label: "1. Создать PRD" },
+                          { id: "arch", label: "2. Архитектура" },
+                          { id: "ux", label: "3. UX-дизайн" },
+                          { id: "epics", label: "4. Декомпозиция на эпики" },
+                          { id: "docs", label: "5. Документация (doc-shoot)" },
+                        ] as const
+                      ).map((ph) => (
+                        <button
+                          key={ph.id}
+                          type="button"
+                          disabled={orchBusy}
+                          onClick={() => void handleLaunchBMAD(ph.id)}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:border-primary hover:text-primary disabled:opacity-50"
+                        >
+                          <IconPlayerPlay className="h-3.5 w-3.5" />
+                          <span>{ph.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Component Repositories binding */}
+                  <div className="rounded-lg border border-border bg-card p-5">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-sm font-semibold">
+                        <IconGitBranch className="h-4 w-4 text-primary" />
+                        <span>Привязанные репозитории компонента ({detail.component.repo_ids?.length ?? 0})</span>
+                      </div>
+                      {savingRepos && <span className="text-xs text-muted-foreground">Сохранение...</span>}
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Выбранные репозитории автоматически подставляются при запуске задач этого компонента в BLAGODEV.
+                    </p>
+                    <div className="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3">
+                      {(catalog?.repositories ?? []).map((repo) => {
+                        const checked = detail.component.repo_ids?.includes(repo.id) ?? false;
+                        return (
+                          <label
+                            key={repo.id}
+                            className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+                              checked
+                                ? "border-primary bg-primary/10 font-medium text-primary"
+                                : "border-border bg-background text-muted-foreground hover:bg-muted/40"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={savingRepos}
+                              onChange={() => void handleToggleComponentRepo(repo.id)}
+                            />
+                            <span className="truncate">{repo.name}</span>
+                          </label>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -1048,6 +1302,117 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           </>
         )}
       </main>
+
+      {/* Modal: Launch Blagorost Issue in BLAGODEV (TASKS) */}
+      {launchModalIssue && detail && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setLaunchModalIssue(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Запустить {launchModalIssue.id} в BLAGODEV</h3>
+              <button
+                type="button"
+                onClick={() => setLaunchModalIssue(null)}
+                className="rounded p-1 text-muted-foreground hover:bg-muted"
+              >
+                <IconX className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-3 text-xs text-muted-foreground">{launchModalIssue.title}</p>
+
+            <div className="flex flex-col gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Репозиторий</label>
+                <select
+                  value={launchRepoId}
+                  onChange={(e) => setLaunchRepoId(e.target.value)}
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                >
+                  {(catalog?.repositories ?? []).map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Воркфлоу</label>
+                <select
+                  value={launchWorkflowId}
+                  onChange={(e) => setLaunchWorkflowId(e.target.value)}
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                >
+                  {(catalog?.workflows ?? []).map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Профиль агента</label>
+                <select
+                  value={launchProfileId}
+                  onChange={(e) => setLaunchProfileId(e.target.value)}
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                >
+                  {(catalog?.agent_profiles ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} {p.model ? `(${p.model})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {detail.releases.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Привязать к релизу (опционально)
+                  </label>
+                  <select
+                    value={launchReleaseId}
+                    onChange={(e) => setLaunchReleaseId(e.target.value)}
+                    className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="">Без привязки к релизу</option>
+                    {detail.releases.map((rel) => (
+                      <option key={rel.id} value={rel.id}>
+                        {rel.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="mt-1 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLaunchModalIssue(null)}
+                  className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  disabled={launching}
+                  onClick={() => void handleLaunchIssue()}
+                  className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                >
+                  <IconPlayerPlay className="h-3.5 w-3.5" />
+                  <span>{launching ? "Запуск..." : "В работу"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal: Create Release */}
       {showReleaseModal && detail && (

@@ -293,4 +293,141 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 			})
 		},
 	)
+
+	// 8. blago_create_release
+	mcpSrv.AddTool(
+		mcp.NewTool("blago_create_release",
+			mcp.WithDescription("Create a new Release slice for a Blagorost component to group epic issues and drive them through pipeline stages (dev, audit, docs, testnet, prod, done)."),
+			mcp.WithString("component_id", mcp.Required(), mcp.Description("Blagorost component ID.")),
+			mcp.WithString("name", mcp.Required(), mcp.Description("Release name (e.g. 'v1.0.0').")),
+			mcp.WithString("stage", mcp.Description("Initial stage: dev (default), audit, docs, testnet, prod, done.")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			compID, err := req.RequireString("component_id")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			name, err := req.RequireString("name")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			stage := ReleaseStage(strings.TrimSpace(req.GetString("stage", string(StageDev))))
+			rel, err := bridge.Store().CreateRelease(ctx, Release{
+				ComponentBlagoID: strings.TrimSpace(compID),
+				Name:             strings.TrimSpace(name),
+				Stage:            stage,
+			})
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(rel)
+		},
+	)
+
+	// 9. blago_create_issue_in_release
+	mcpSrv.AddTool(
+		mcp.NewTool("blago_create_issue_in_release",
+			mcp.WithDescription("Create a new issue/epic in Blagorost under a component via FIFO blago CLI queue and optionally attach it to a component Release."),
+			mcp.WithString("component_id", mcp.Required(), mcp.Description("Blagorost component ID.")),
+			mcp.WithString("title", mcp.Required(), mcp.Description("Issue title.")),
+			mcp.WithString("description", mcp.Description("Optional Markdown description of the issue.")),
+			mcp.WithString("release_id", mcp.Description("Optional Release ID to attach the created issue to.")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			compID, err := req.RequireString("component_id")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			title, err := req.RequireString("title")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			desc := req.GetString("description", "")
+			releaseID := strings.TrimSpace(req.GetString("release_id", ""))
+			if bridge.Transport() == nil {
+				return mcp.NewToolResultError("blago transport unavailable"), nil
+			}
+			out, err := bridge.Transport().CreateIssue(ctx, strings.TrimSpace(compID), strings.TrimSpace(title), desc)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			_ = bridge.ScanAndSync(ctx)
+			// Find newly created issue by matching title in component
+			var createdIssue *BlagoIssue
+			for _, iss := range bridge.ListIssues("", strings.TrimSpace(compID)) {
+				if strings.EqualFold(strings.TrimSpace(iss.Title), strings.TrimSpace(title)) {
+					cp := iss
+					createdIssue = &cp
+					break
+				}
+			}
+			if releaseID != "" && createdIssue != nil {
+				_ = bridge.Store().AttachReleaseTask(ctx, ReleaseTask{
+					ReleaseID:    releaseID,
+					KandevTaskID: "blago:" + createdIssue.ID,
+					BlagoIssueID: createdIssue.ID,
+				})
+			}
+			return jsonResult(map[string]any{
+				"cli_output": out,
+				"issue":      createdIssue,
+				"release_id": releaseID,
+			})
+		},
+	)
+
+	// 10. blago_advance_release_stage
+	mcpSrv.AddTool(
+		mcp.NewTool("blago_advance_release_stage",
+			mcp.WithDescription("Move a component Release to a new pipeline stage (dev, audit, docs, testnet, prod, done)."),
+			mcp.WithString("release_id", mcp.Required(), mcp.Description("Release UUID.")),
+			mcp.WithString("stage", mcp.Required(), mcp.Description("Target stage: dev, audit, docs, testnet, prod, or done.")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			releaseID, err := req.RequireString("release_id")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			stage, err := req.RequireString("stage")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if err := bridge.Store().UpdateReleaseStage(ctx, strings.TrimSpace(releaseID), ReleaseStage(strings.TrimSpace(stage))); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(map[string]any{"release_id": releaseID, "stage": stage})
+		},
+	)
+
+	// 11. blago_launch_issue
+	mcpSrv.AddTool(
+		mcp.NewTool("blago_launch_issue",
+			mcp.WithDescription("Move a Blagorost issue into active BLAGODEV execution (TASKS), starting an executor agent with repository and workflow context."),
+			mcp.WithString("issue_id", mcp.Required(), mcp.Description("Blagorost issue ID (e.g. '5E3-5').")),
+			mcp.WithString("repository_id", mcp.Description("Optional BLAGODEV repository ID (defaults to component repos).")),
+			mcp.WithString("workflow_id", mcp.Description("Optional BLAGODEV workflow ID.")),
+			mcp.WithString("agent_profile_id", mcp.Description("Optional BLAGODEV agent profile ID.")),
+			mcp.WithString("release_id", mcp.Description("Optional Release ID to link this task to.")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			issueID, err := req.RequireString("issue_id")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			var repoIDs []string
+			if r := strings.TrimSpace(req.GetString("repository_id", "")); r != "" {
+				repoIDs = []string{r}
+			}
+			res, err := bridge.LaunchIssue(ctx, issueID, LaunchIssueRequest{
+				RepositoryIDs:  repoIDs,
+				WorkflowID:     strings.TrimSpace(req.GetString("workflow_id", "")),
+				AgentProfileID: strings.TrimSpace(req.GetString("agent_profile_id", "")),
+				ReleaseID:      strings.TrimSpace(req.GetString("release_id", "")),
+			})
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(res)
+		},
+	)
 }

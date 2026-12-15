@@ -1,0 +1,555 @@
+package conveyor
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+
+	"github.com/kandev/kandev/internal/auth/authn"
+	"github.com/kandev/kandev/internal/auth/httpmw"
+	"github.com/kandev/kandev/internal/events"
+	"github.com/kandev/kandev/internal/events/bus"
+	taskmodels "github.com/kandev/kandev/internal/task/models"
+	taskservice "github.com/kandev/kandev/internal/task/service"
+	"go.uber.org/zap"
+)
+
+// RuntimeDeps wires optional core BLAGODEV (Kandev) services into the isolated conveyor module.
+type RuntimeDeps struct {
+	TaskSvc  *taskservice.Service
+	EventBus bus.EventBus
+}
+
+// CatalogWorkspace represents a workspace available for launching tasks.
+type CatalogWorkspace struct {
+	ID   string `db:"id" json:"id"`
+	Name string `db:"name" json:"name"`
+}
+
+// CatalogRepository represents a repository registered in BLAGODEV.
+type CatalogRepository struct {
+	ID            string `db:"id" json:"id"`
+	WorkspaceID   string `db:"workspace_id" json:"workspace_id"`
+	Name          string `db:"name" json:"name"`
+	LocalPath     string `db:"local_path" json:"local_path"`
+	DefaultBranch string `db:"default_branch" json:"default_branch"`
+}
+
+// CatalogWorkflow represents a workflow available in BLAGODEV.
+type CatalogWorkflow struct {
+	ID          string `db:"id" json:"id"`
+	WorkspaceID string `db:"workspace_id" json:"workspace_id"`
+	Name        string `db:"name" json:"name"`
+	Description string `db:"description" json:"description"`
+}
+
+// CatalogAgentProfile represents an enabled agent profile (e.g. PRD-аналитик, Аудитор).
+type CatalogAgentProfile struct {
+	ID      string `db:"id" json:"id"`
+	AgentID string `db:"agent_id" json:"agent_id"`
+	Name    string `db:"name" json:"name"`
+	Model   string `db:"model" json:"model"`
+}
+
+// CatalogResponse bundles all BLAGODEV resources selectable from the Conveyor UI.
+type CatalogResponse struct {
+	Workspaces    []CatalogWorkspace    `json:"workspaces"`
+	Repositories  []CatalogRepository   `json:"repositories"`
+	Workflows     []CatalogWorkflow     `json:"workflows"`
+	AgentProfiles []CatalogAgentProfile `json:"agent_profiles"`
+}
+
+// LinkedTaskSummary summarizes a live BLAGODEV task linked to a Blagorost issue via external_id.
+type LinkedTaskSummary struct {
+	TaskID     string `db:"id" json:"task_id"`
+	Identifier string `db:"identifier" json:"identifier"`
+	ExternalID string `db:"external_id" json:"external_id"`
+	State      string `db:"state" json:"state"`
+	WorkflowID string `db:"workflow_id" json:"workflow_id"`
+	Title      string `db:"title" json:"title"`
+	UpdatedAt  string `db:"updated_at" json:"updated_at"`
+}
+
+// LaunchIssueRequest defines parameters to move a Blagorost issue into active BLAGODEV execution (TASKS).
+type LaunchIssueRequest struct {
+	WorkspaceID    string   `json:"workspace_id"`
+	RepositoryIDs  []string `json:"repository_ids"`
+	WorkflowID     string   `json:"workflow_id"`
+	AgentProfileID string   `json:"agent_profile_id"`
+	ReleaseID      string   `json:"release_id"`
+	StartAgent     *bool    `json:"start_agent"`
+}
+
+// LaunchResult returns the created or existing BLAGODEV task info.
+type LaunchResult struct {
+	TaskID     string `json:"task_id"`
+	Identifier string `json:"identifier"`
+	ExternalID string `json:"external_id"`
+	State      string `json:"state"`
+	URL        string `json:"url"`
+	Reused     bool   `json:"reused"`
+}
+
+// SetRuntimeDeps attaches core BLAGODEV services to BlagoBridge.
+func (b *BlagoBridge) SetRuntimeDeps(deps RuntimeDeps) {
+	b.mu.Lock()
+	b.deps = deps
+	b.mu.Unlock()
+}
+
+func (b *BlagoBridge) runtimeDeps() RuntimeDeps {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.deps
+}
+
+// ListCatalog reads workspaces, repositories, workflows, and agent profiles directly from SQLite.
+func (b *BlagoBridge) ListCatalog(ctx context.Context) (*CatalogResponse, error) {
+	out := &CatalogResponse{
+		Workspaces:    []CatalogWorkspace{},
+		Repositories:  []CatalogRepository{},
+		Workflows:     []CatalogWorkflow{},
+		AgentProfiles: []CatalogAgentProfile{},
+	}
+	_ = b.store.reader.SelectContext(ctx, &out.Workspaces, `
+		SELECT id, name FROM workspaces ORDER BY created_at ASC
+	`)
+	_ = b.store.reader.SelectContext(ctx, &out.Repositories, `
+		SELECT id, workspace_id, name, COALESCE(local_path, '') AS local_path, COALESCE(default_branch, '') AS default_branch
+		FROM repositories
+		WHERE deleted_at IS NULL
+		ORDER BY name ASC
+	`)
+	_ = b.store.reader.SelectContext(ctx, &out.Workflows, `
+		SELECT id, workspace_id, name, COALESCE(description, '') AS description
+		FROM workflows
+		WHERE COALESCE(hidden, 0) = 0
+		ORDER BY created_at ASC
+	`)
+	_ = b.store.reader.SelectContext(ctx, &out.AgentProfiles, `
+		SELECT id, agent_id, name, COALESCE(model, '') AS model
+		FROM agent_profiles
+		WHERE deleted_at IS NULL AND COALESCE(enabled, 1) = 1
+		ORDER BY sort_order ASC, name ASC
+	`)
+	return out, nil
+}
+
+// LinkedTasksByBlagoIssue returns a map[blagoIssueID]LinkedTaskSummary for all active tasks in BLAGODEV.
+func (b *BlagoBridge) LinkedTasksByBlagoIssue(ctx context.Context) map[string]LinkedTaskSummary {
+	res := make(map[string]LinkedTaskSummary)
+	var rows []LinkedTaskSummary
+	err := b.store.reader.SelectContext(ctx, &rows, `
+		SELECT id, COALESCE(identifier, '') AS identifier, COALESCE(external_id, '') AS external_id,
+		       COALESCE(state, '') AS state, COALESCE(workflow_id, '') AS workflow_id,
+		       COALESCE(title, '') AS title, COALESCE(updated_at, '') AS updated_at
+		FROM tasks
+		WHERE external_id LIKE 'blago:%' AND archived_at IS NULL
+	`)
+	if err != nil {
+		return res
+	}
+	for _, r := range rows {
+		issueID := strings.TrimPrefix(r.ExternalID, "blago:")
+		if issueID != "" {
+			res[issueID] = r
+		}
+	}
+	return res
+}
+
+func (b *BlagoBridge) findExistingTaskByExternalID(ctx context.Context, externalID string) (*LinkedTaskSummary, error) {
+	var row LinkedTaskSummary
+	err := b.store.reader.GetContext(ctx, &row, `
+		SELECT id, COALESCE(identifier, '') AS identifier, COALESCE(external_id, '') AS external_id,
+		       COALESCE(state, '') AS state, COALESCE(workflow_id, '') AS workflow_id,
+		       COALESCE(title, '') AS title, COALESCE(updated_at, '') AS updated_at
+		FROM tasks
+		WHERE external_id = ? AND archived_at IS NULL
+		LIMIT 1
+	`, externalID)
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (b *BlagoBridge) resolveDefaults(ctx context.Context, workspaceID, workflowID, agentProfileID string, repoIDs []string) (string, string, string, []taskservice.TaskRepositoryInput) {
+	cat, _ := b.ListCatalog(ctx)
+	if workspaceID == "" && len(cat.Workspaces) > 0 {
+		workspaceID = cat.Workspaces[0].ID
+	}
+	if workflowID == "" && len(cat.Workflows) > 0 {
+		workflowID = cat.Workflows[0].ID
+	}
+	if agentProfileID == "" && len(cat.AgentProfiles) > 0 {
+		// Prefer Antigravity / PRD-аналитик / Gemini profile when available
+		for _, p := range cat.AgentProfiles {
+			if strings.Contains(strings.ToLower(p.Model), "gemini") || strings.Contains(p.Name, "PRD") {
+				agentProfileID = p.ID
+				break
+			}
+		}
+		if agentProfileID == "" {
+			agentProfileID = cat.AgentProfiles[0].ID
+		}
+	}
+	var repos []taskservice.TaskRepositoryInput
+	for _, rid := range repoIDs {
+		rid = strings.TrimSpace(rid)
+		if rid != "" {
+			repos = append(repos, taskservice.TaskRepositoryInput{RepositoryID: rid})
+		}
+	}
+	if len(repos) == 0 && len(cat.Repositories) > 0 {
+		repos = append(repos, taskservice.TaskRepositoryInput{RepositoryID: cat.Repositories[0].ID})
+	}
+	return workspaceID, workflowID, agentProfileID, repos
+}
+
+// LaunchIssue creates (or reuses) a native BLAGODEV task in TASKS for a Blagorost issue.
+func (b *BlagoBridge) LaunchIssue(ctx context.Context, issueID string, req LaunchIssueRequest) (*LaunchResult, error) {
+	deps := b.runtimeDeps()
+	if deps.TaskSvc == nil {
+		return nil, fmt.Errorf("conveyor: core task service unavailable")
+	}
+	issueID = strings.TrimSpace(issueID)
+	if issueID == "" {
+		return nil, fmt.Errorf("conveyor: issue_id is required")
+	}
+
+	var found *BlagoIssue
+	for _, iss := range b.ListIssues("", "") {
+		if strings.EqualFold(iss.ID, issueID) {
+			cp := iss
+			found = &cp
+			break
+		}
+	}
+	if found == nil {
+		return nil, fmt.Errorf("%w: issue %q", ErrNotFound, issueID)
+	}
+
+	extID := "blago:" + found.ID
+	if existing, err := b.findExistingTaskByExternalID(ctx, extID); err == nil && existing != nil {
+		if req.ReleaseID != "" {
+			_ = b.store.AttachReleaseTask(ctx, ReleaseTask{
+				ReleaseID:    req.ReleaseID,
+				KandevTaskID: existing.TaskID,
+				BlagoIssueID: found.ID,
+			})
+		}
+		return &LaunchResult{
+			TaskID:     existing.TaskID,
+			Identifier: existing.Identifier,
+			ExternalID: extID,
+			State:      existing.State,
+			URL:        "/tasks/" + existing.TaskID,
+			Reused:     true,
+		}, nil
+	}
+
+	repoIDs := req.RepositoryIDs
+	if len(repoIDs) == 0 && found.ComponentID != "" {
+		if comp, err := b.store.GetComponent(ctx, found.ComponentID); err == nil && len(comp.RepoIDs) > 0 {
+			repoIDs = comp.RepoIDs
+		}
+	}
+
+	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, req.WorkspaceID, req.WorkflowID, req.AgentProfileID, repoIDs)
+	if wsID == "" {
+		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
+	}
+
+	desc := fmt.Sprintf(
+		"Задача Благороста: **%s**\nПроект: %s (#%s) · Компонент: %s (#%s)\n\n%s\n\n---\nПравила BLAGODEV:\n- Используй MCP-сервер `blago` (`/mcp/blago`) для чтения артефактов, контекста и обновления релизов.\n- Работай прямо на поднятых дев-стендах, не поднимай дубли Docker-стеков в изолированных worktree.\n- Коммиты оформляй по канону `[%s][@ant] <type>: <действие> — <зачем>`.",
+		found.ID, found.ProjectTitle, found.ProjectID, found.ComponentTitle, found.ComponentID, found.Description, found.ID,
+	)
+
+	startAgent := true
+	if req.StartAgent != nil {
+		startAgent = *req.StartAgent
+	}
+
+	meta := map[string]interface{}{
+		"blago_issue_id":     found.ID,
+		"blago_component_id": found.ComponentID,
+		"blago_project_id":   found.ProjectID,
+	}
+	if profileID != "" {
+		meta[taskmodels.MetaKeyAgentProfileID] = profileID
+	}
+
+	authCtx := authn.WithIdentity(ctx, httpmw.SyntheticIdentity())
+	created, err := deps.TaskSvc.CreateTask(authCtx, &taskservice.CreateTaskRequest{
+		WorkspaceID:  wsID,
+		WorkflowID:   wfID,
+		Title:        fmt.Sprintf("[%s] %s", found.ID, found.Title),
+		Description:  desc,
+		Priority:     strings.ToLower(found.Priority),
+		Repositories: repos,
+		Metadata:     meta,
+		StartAgent:   startAgent,
+		ExternalID:   extID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("conveyor: create BLAGODEV task: %w", err)
+	}
+
+	if req.ReleaseID != "" {
+		_ = b.store.AttachReleaseTask(ctx, ReleaseTask{
+			ReleaseID:    req.ReleaseID,
+			KandevTaskID: created.Task.ID,
+			BlagoIssueID: found.ID,
+		})
+	}
+
+	return &LaunchResult{
+		TaskID:     created.Task.ID,
+		Identifier: created.Task.Identifier,
+		ExternalID: extID,
+		State:      string(created.Task.State),
+		URL:        "/tasks/" + created.Task.ID,
+		Reused:     false,
+	}, nil
+}
+
+// LaunchComponentOrchestrator creates or opens the dedicated Component Orchestrator session in BLAGODEV.
+func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, componentID, workspaceID, agentProfileID, workflowID string) (*LaunchResult, error) {
+	deps := b.runtimeDeps()
+	if deps.TaskSvc == nil {
+		return nil, fmt.Errorf("conveyor: core task service unavailable")
+	}
+	comp, err := b.store.GetComponent(ctx, componentID)
+	if err != nil {
+		return nil, err
+	}
+
+	extID := "conveyor:orchestrator:" + comp.BlagoID
+	if existing, err := b.findExistingTaskByExternalID(ctx, extID); err == nil && existing != nil {
+		_ = b.store.UpdateComponentCoordinator(ctx, comp.BlagoID, existing.TaskID)
+		return &LaunchResult{
+			TaskID:     existing.TaskID,
+			Identifier: existing.Identifier,
+			ExternalID: extID,
+			State:      existing.State,
+			URL:        "/tasks/" + existing.TaskID,
+			Reused:     true,
+		}, nil
+	}
+
+	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, workspaceID, workflowID, agentProfileID, comp.RepoIDs)
+	if wsID == "" {
+		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
+	}
+
+	prompt := fmt.Sprintf(
+		"Ты — **Агент-оркестратор компонента #%s «%s»** (проект #%s) в системе BLAGODEV.\n\n"+
+			"Описание компонента:\n%s\n\n"+
+			"### Твои инструменты и правила:\n"+
+			"1. У тебя подключён встроенный MCP-сервер `blago` (`/mcp/blago`): используй `blago_get_component`, `blago_search_artifacts`, `blago_read_artifact`, `blago_save_artifact`, `blago_query_project_chat`, `blago_list_project_meetings`.\n"+
+			"2. Для управления релизами и задачами вызывай `blago_create_release`, `blago_create_issue_in_release`, `blago_advance_release_stage`, `blago_launch_issue`.\n"+
+			"3. Поддерживай методологию BMAD (`bmad-create-prd`, `bmad-create-architecture`, `bmad-create-ux-design`, `bmad-create-epics-and-stories`, `doc-shoot`). Любая фаза опциональна — действуй по запросу Мастера.\n"+
+			"4. **Жёсткое правило стендов:** работай прямо на поднятых дев-стендах. Не поднимай дубли Docker-стеков в изолированных worktree.\n"+
+			"5. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`.",
+		comp.BlagoID, comp.Title, comp.ProjectBlagoID, comp.Description,
+	)
+
+	meta := map[string]interface{}{
+		"conveyor_role":      "orchestrator",
+		"blago_component_id": comp.BlagoID,
+		"blago_project_id":   comp.ProjectBlagoID,
+	}
+	if profileID != "" {
+		meta[taskmodels.MetaKeyAgentProfileID] = profileID
+	}
+
+	authCtx := authn.WithIdentity(ctx, httpmw.SyntheticIdentity())
+	created, err := deps.TaskSvc.CreateTask(authCtx, &taskservice.CreateTaskRequest{
+		WorkspaceID:  wsID,
+		WorkflowID:   wfID,
+		Title:        fmt.Sprintf("[Оркестратор #%s] %s", comp.BlagoID, comp.Title),
+		Description:  prompt,
+		Priority:     "high",
+		Repositories: repos,
+		Metadata:     meta,
+		StartAgent:   true,
+		ExternalID:   extID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("conveyor: create orchestrator task: %w", err)
+	}
+
+	_ = b.store.UpdateComponentCoordinator(ctx, comp.BlagoID, created.Task.ID)
+	return &LaunchResult{
+		TaskID:     created.Task.ID,
+		Identifier: created.Task.Identifier,
+		ExternalID: extID,
+		State:      string(created.Task.State),
+		URL:        "/tasks/" + created.Task.ID,
+		Reused:     false,
+	}, nil
+}
+
+// LaunchBMADPhase starts a focused BMAD phase session (prd, arch, ux, epics, docs) for a component.
+func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, workspaceID, agentProfileID, workflowID string) (*LaunchResult, error) {
+	deps := b.runtimeDeps()
+	if deps.TaskSvc == nil {
+		return nil, fmt.Errorf("conveyor: core task service unavailable")
+	}
+	comp, err := b.store.GetComponent(ctx, componentID)
+	if err != nil {
+		return nil, err
+	}
+
+	phaseTitles := map[string]struct {
+		Label string
+		Skill string
+		Hint  string
+	}{
+		"prd":   {"PRD", "bmad-create-prd", "Проведи сбор продуктовых требований и сохрани результат через `blago_save_artifact` (scope=component, kind=prd)."},
+		"arch":  {"Архитектура", "bmad-create-architecture", "Спроектируй техническую архитектуру на основе PRD и сохрани через `blago_save_artifact` (scope=component, kind=arch)."},
+		"ux":    {"UX-дизайн", "bmad-create-ux-design", "Подготовь UX-спецификацию и сохрани через `blago_save_artifact` (scope=component, kind=ux)."},
+		"epics": {"Эпики и задачи", "bmad-create-epics-and-stories", "Декомпозируй PRD и архитектуру на эпики и создай задачи в Благоросте через `blago_create_issue_in_release`."},
+		"docs":  {"Документация", "doc-shoot", "Сними актуальные скриншоты и обнови пользовательскую документацию для компонента."},
+	}
+	spec, ok := phaseTitles[strings.ToLower(strings.TrimSpace(phase))]
+	if !ok {
+		return nil, fmt.Errorf("conveyor: unknown BMAD phase %q", phase)
+	}
+
+	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, workspaceID, workflowID, agentProfileID, comp.RepoIDs)
+	if wsID == "" {
+		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
+	}
+
+	desc := fmt.Sprintf(
+		"Фаза BMAD: **%s** (скилл `%s`) для компонента **#%s %s** (проект #%s).\n\n%s\n\nИспользуй MCP `/mcp/blago` (`blago_get_component`, `blago_search_artifacts`, `blago_query_project_chat`) для получения актуального контекста.",
+		spec.Label, spec.Skill, comp.BlagoID, comp.Title, comp.ProjectBlagoID, spec.Hint,
+	)
+
+	meta := map[string]interface{}{
+		"conveyor_bmad_phase": phase,
+		"blago_component_id":  comp.BlagoID,
+		"blago_project_id":    comp.ProjectBlagoID,
+	}
+	if profileID != "" {
+		meta[taskmodels.MetaKeyAgentProfileID] = profileID
+	}
+
+	authCtx := authn.WithIdentity(ctx, httpmw.SyntheticIdentity())
+	created, err := deps.TaskSvc.CreateTask(authCtx, &taskservice.CreateTaskRequest{
+		WorkspaceID:  wsID,
+		WorkflowID:   wfID,
+		Title:        fmt.Sprintf("[BMAD:%s #%s] %s", spec.Label, comp.BlagoID, comp.Title),
+		Description:  desc,
+		Priority:     "medium",
+		Repositories: repos,
+		Metadata:     meta,
+		StartAgent:   true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("conveyor: create BMAD phase task: %w", err)
+	}
+
+	return &LaunchResult{
+		TaskID:     created.Task.ID,
+		Identifier: created.Task.Identifier,
+		State:      string(created.Task.State),
+		URL:        "/tasks/" + created.Task.ID,
+		Reused:     false,
+	}, nil
+}
+
+// SubscribeTaskEvents listens to BLAGODEV task.updated events and mirrors status changes
+// back to Blagorost issues (`external_id = "blago:<ID>"`) via the serialized FIFO transport.
+func (b *BlagoBridge) SubscribeTaskEvents(ctx context.Context) func() {
+	deps := b.runtimeDeps()
+	if deps.EventBus == nil {
+		return func() {}
+	}
+	sub, err := deps.EventBus.Subscribe(events.TaskUpdated, func(evCtx context.Context, ev *bus.Event) error {
+		data, ok := ev.Data.(map[string]interface{})
+		if !ok {
+			return nil
+		}
+		extID, _ := data["external_id"].(string)
+		state, _ := data["state"].(string)
+		if !strings.HasPrefix(extID, "blago:") || state == "" {
+			return nil
+		}
+		issueID := strings.TrimPrefix(extID, "blago:")
+		blagoStatus := mapKandevStateToBlago(state)
+		if blagoStatus == "" {
+			return nil
+		}
+		go b.syncIssueStatusToBlago(ctx, issueID, blagoStatus)
+		return nil
+	})
+	if err != nil {
+		b.logger.Warn("conveyor failed to subscribe to task.updated", zap.Error(err))
+		return func() {}
+	}
+	return func() {
+		_ = sub.Unsubscribe()
+	}
+}
+
+func mapKandevStateToBlago(kandevState string) string {
+	switch strings.ToUpper(strings.TrimSpace(kandevState)) {
+	case "IN_PROGRESS", "SCHEDULING":
+		return "IN_PROGRESS"
+	case "REVIEW", "WAITING_FOR_INPUT":
+		return "ON_REVIEW"
+	case "COMPLETED":
+		return "DONE"
+	case "TODO":
+		return "TODO"
+	default:
+		return ""
+	}
+}
+
+var statusLineRe = regexp.MustCompile(`(?m)^status:\s*.*$`)
+
+func (b *BlagoBridge) syncIssueStatusToBlago(ctx context.Context, issueID, newStatus string) {
+	var found *BlagoIssue
+	for _, iss := range b.ListIssues("", "") {
+		if strings.EqualFold(iss.ID, issueID) {
+			cp := iss
+			found = &cp
+			break
+		}
+	}
+	if found == nil || found.FilePath == "" {
+		return
+	}
+	if strings.EqualFold(found.Status, newStatus) {
+		return
+	}
+	raw, err := os.ReadFile(found.FilePath)
+	if err != nil {
+		return
+	}
+	text := string(raw)
+	if !statusLineRe.MatchString(text) {
+		return
+	}
+	updated := statusLineRe.ReplaceAllString(text, "status: "+newStatus)
+	if updated == text {
+		return
+	}
+	if err := os.WriteFile(found.FilePath, []byte(updated), 0o644); err != nil {
+		b.logger.Warn("conveyor write blago issue status failed", zap.String("issue_id", issueID), zap.Error(err))
+		return
+	}
+	if b.transport != nil {
+		if err := b.transport.PushPaths(ctx, []string{found.ID}); err != nil {
+			b.logger.Warn("conveyor push blago issue status failed", zap.String("issue_id", issueID), zap.Error(err))
+			return
+		}
+	}
+	_ = b.ScanAndSync(ctx)
+}

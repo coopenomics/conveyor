@@ -3446,7 +3446,10 @@ func buildHTTPServer(
 			return errors.Join(hostErr, lifecycleMgr.DrainExecutionPolicy(drainCtx))
 		})
 	if dbPool != nil {
-		if _, err := conveyor.Attach(ctx, router, dbPool.Writer(), dbPool.Reader(), log.Zap(), addRestoreCleanup); err != nil {
+		if _, err := conveyor.Attach(ctx, router, dbPool.Writer(), dbPool.Reader(), log.Zap(), addRestoreCleanup, conveyor.RuntimeDeps{
+			TaskSvc:  services.Task,
+			EventBus: eventBus,
+		}); err != nil {
 			return nil, fmt.Errorf("attach conveyor module: %w", err)
 		}
 	}

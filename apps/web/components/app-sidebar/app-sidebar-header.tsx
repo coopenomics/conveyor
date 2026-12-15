@@ -68,10 +68,10 @@ export function AppSidebarHeader({
               aria-label={t("sidebar:kandevHome")}
               className="flex h-7 w-7 items-center justify-center rounded-md text-foreground/80 hover:bg-muted/60 cursor-pointer"
             >
-              <span className="text-base font-bold tracking-tight">K</span>
+              <span className="text-base font-bold tracking-tight">B</span>
             </Link>
           </TooltipTrigger>
-          <TooltipContent side="right">Kandev</TooltipContent>
+          <TooltipContent side="right">BLAGODEV</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -109,7 +109,7 @@ export function AppSidebarHeader({
           "text-foreground hover:text-foreground/80 transition-colors",
         )}
       >
-        Kandev
+        BLAGODEV
       </Link>
       <span aria-hidden className="shrink-0 select-none text-muted-foreground/30">
         /

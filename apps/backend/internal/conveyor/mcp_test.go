@@ -64,7 +64,7 @@ func TestBlagoMCPServerAndContextACL(t *testing.T) {
 	router := gin.New()
 	RegisterRoutes(router, bridge)
 
-	// 1. tools/list must expose all 7 Blago tools
+	// 1. tools/list must expose all 11 Blago tools
 	listResp := callMCP(t, router, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -72,7 +72,7 @@ func TestBlagoMCPServerAndContextACL(t *testing.T) {
 	})
 	resMap := listResp["result"].(map[string]any)
 	tools := resMap["tools"].([]any)
-	require.Len(t, tools, 7)
+	require.Len(t, tools, 11)
 
 	// 2. blago_search_artifacts finds PRD Content by full text
 	searchResp := callMCP(t, router, map[string]any{

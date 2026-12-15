@@ -59,6 +59,7 @@ type BlagoBridge struct {
 	logger    *zap.Logger
 
 	mu            sync.RWMutex
+	deps          RuntimeDeps
 	snapshot      *BlagoSnapshot
 	watcherActive bool
 	lastSyncAt    time.Time

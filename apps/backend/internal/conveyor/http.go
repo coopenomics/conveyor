@@ -22,6 +22,7 @@ func Attach(
 	writer, reader *sqlx.DB,
 	logger *zap.Logger,
 	addRestoreCleanup func(func() error),
+	deps ...RuntimeDeps,
 ) (*BlagoBridge, error) {
 	if writer == nil {
 		return nil, nil
@@ -29,6 +30,9 @@ func Attach(
 	bridge, err := NewFromEnv(writer, reader, logger)
 	if err != nil {
 		return nil, err
+	}
+	if len(deps) > 0 {
+		bridge.SetRuntimeDeps(deps[0])
 	}
 	RegisterRoutes(router, bridge)
 
@@ -38,10 +42,12 @@ func Attach(
 
 	bridgeCtx := ctx
 	var wg sync.WaitGroup
+	unsubEvents := bridge.SubscribeTaskEvents(bridgeCtx)
 	if addRestoreCleanup != nil {
 		var bridgeCancel context.CancelFunc
 		bridgeCtx, bridgeCancel = context.WithCancel(ctx)
 		addRestoreCleanup(func() error {
+			unsubEvents()
 			bridgeCancel()
 			wg.Wait()
 			return nil
@@ -71,6 +77,15 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 
 	g.GET("/status", func(c *gin.Context) {
 		c.JSON(http.StatusOK, bridge.Status())
+	})
+
+	g.GET("/catalog", func(c *gin.Context) {
+		cat, err := bridge.ListCatalog(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, cat)
 	})
 
 	g.POST("/sync", func(c *gin.Context) {
@@ -183,12 +198,74 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		artifacts, _ := bridge.Store().ListArtifacts(c.Request.Context(), string(ScopeComponent), id, "")
 		releases, _ := bridge.Store().ListReleases(c.Request.Context(), id)
 		issues := bridge.ListIssues("", id)
+		linkedTasks := bridge.LinkedTasksByBlagoIssue(c.Request.Context())
 		c.JSON(http.StatusOK, gin.H{
-			"component": comp,
-			"artifacts": artifacts,
-			"releases":  releases,
-			"issues":    issues,
+			"component":    comp,
+			"artifacts":    artifacts,
+			"releases":     releases,
+			"issues":       issues,
+			"linked_tasks": linkedTasks,
 		})
+	})
+
+	g.POST("/issues/:id/launch", func(c *gin.Context) {
+		id := c.Param("id")
+		var req LaunchIssueRequest
+		_ = c.ShouldBindJSON(&req)
+		res, err := bridge.LaunchIssue(c.Request.Context(), id, req)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+
+	g.POST("/components/:id/orchestrator", func(c *gin.Context) {
+		id := c.Param("id")
+		var body struct {
+			WorkspaceID    string `json:"workspace_id"`
+			AgentProfileID string `json:"agent_profile_id"`
+			WorkflowID     string `json:"workflow_id"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		res, err := bridge.LaunchComponentOrchestrator(c.Request.Context(), id, body.WorkspaceID, body.AgentProfileID, body.WorkflowID)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+
+	g.POST("/components/:id/bmad-phase", func(c *gin.Context) {
+		id := c.Param("id")
+		var body struct {
+			Phase          string `json:"phase"`
+			WorkspaceID    string `json:"workspace_id"`
+			AgentProfileID string `json:"agent_profile_id"`
+			WorkflowID     string `json:"workflow_id"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		res, err := bridge.LaunchBMADPhase(c.Request.Context(), id, body.Phase, body.WorkspaceID, body.AgentProfileID, body.WorkflowID)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, res)
 	})
 
 	g.PATCH("/components/:id/repos", func(c *gin.Context) {
