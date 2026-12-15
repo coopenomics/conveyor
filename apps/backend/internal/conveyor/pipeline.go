@@ -148,7 +148,7 @@ func (s *Store) hydratePipeline(p *Pipeline) {
 // GetOrCreateComponentPipeline returns the active pipeline for a component, creating one in `prep` if absent.
 func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Component) (*Pipeline, error) {
 	var p Pipeline
-	err := s.reader.GetContext(ctx, &p, `
+	err := s.reader.GetContext(ctx, &p, s.reader.Rebind(`
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
 		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
@@ -157,7 +157,7 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 		WHERE component_blago_id = ?
 		ORDER BY CASE WHEN stage = 'done' THEN 1 ELSE 0 END, updated_at DESC
 		LIMIT 1
-	`, comp.BlagoID)
+	`), comp.BlagoID)
 	if err == nil {
 		s.hydratePipeline(&p)
 		return &p, nil
@@ -194,14 +194,14 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
-	_, err = s.writer.ExecContext(ctx, `
+	_, err = s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_pipelines (
 			id, component_blago_id, release_id, name, stage, gate_status,
 			prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
 			pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 			created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, created.ID, created.ComponentBlagoID, created.ReleaseID, created.Name, created.Stage, created.GateStatus,
+	`), created.ID, created.ComponentBlagoID, created.ReleaseID, created.Name, created.Stage, created.GateStatus,
 		created.PrepPRD, created.PrepArch, created.PrepUX, created.PrepEpics, 1, 1, created.AuditRound,
 		created.PendingTargetStage, created.PendingSummary, created.ActiveTaskID, created.PRsJSON, created.HistoryJSON,
 		created.CreatedAt, created.UpdatedAt)
@@ -214,13 +214,13 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 // GetPipeline fetches a pipeline by ID.
 func (s *Store) GetPipeline(ctx context.Context, id string) (*Pipeline, error) {
 	var p Pipeline
-	err := s.reader.GetContext(ctx, &p, `
+	err := s.reader.GetContext(ctx, &p, s.reader.Rebind(`
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, audit_round,
 		       pending_target_stage, pending_summary, active_task_id, prs_json, history_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines WHERE id = ?
-	`, id)
+	`), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -244,14 +244,14 @@ func (s *Store) SavePipeline(ctx context.Context, p *Pipeline) error {
 	if p.BlackboxRequired {
 		bbInt = 1
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_pipelines
 		SET release_id = ?, name = ?, stage = ?, gate_status = ?,
 		    prep_prd = ?, prep_arch = ?, prep_ux = ?, prep_epics = ?,
 		    docs_required = ?, blackbox_required = ?, audit_round = ?, pending_target_stage = ?,
 		    pending_summary = ?, active_task_id = ?, prs_json = ?, history_json = ?, updated_at = ?
 		WHERE id = ?
-	`, p.ReleaseID, p.Name, p.Stage, p.GateStatus,
+	`), p.ReleaseID, p.Name, p.Stage, p.GateStatus,
 		p.PrepPRD, p.PrepArch, p.PrepUX, p.PrepEpics,
 		docsInt, bbInt, p.AuditRound, p.PendingTargetStage,
 		p.PendingSummary, p.ActiveTaskID, p.PRsJSON, p.HistoryJSON, p.UpdatedAt, p.ID)
@@ -558,7 +558,7 @@ func (b *BlagoBridge) RejectComponentPipeline(ctx context.Context, componentID s
 	if returnTo == "" {
 		returnTo = PipeDev
 	}
-	auto := returnTo == PipeAudit
+	auto := returnTo == PipeAudit || returnTo == PipeCI
 	return b.TransitionComponentPipeline(ctx, componentID, TransitionPipelineRequest{
 		TargetStage:   returnTo,
 		Note:          "Возврат Мастером: " + strings.TrimSpace(reason),

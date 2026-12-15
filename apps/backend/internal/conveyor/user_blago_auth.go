@@ -80,8 +80,8 @@ var safeUserDirRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 // <KANDEV_HOME_DIR>/blago-users/<safeUserID>.
 func (b *BlagoBridge) UserBlagoDir(userID string) (string, error) {
 	safe := safeUserDirRe.ReplaceAllString(strings.TrimSpace(userID), "_")
-	if safe == "" {
-		return "", fmt.Errorf("conveyor: empty user_id")
+	if safe == "" || safe == "." || safe == ".." || strings.Contains(safe, "..") {
+		return "", fmt.Errorf("conveyor: invalid user_id")
 	}
 	base := strings.TrimSpace(os.Getenv("KANDEV_HOME_DIR"))
 	if base == "" {
@@ -272,7 +272,7 @@ func (b *BlagoBridge) StartBlagoLogin(ctx context.Context, email, password strin
 	}
 
 	// Step 3: wait for either completion, 2FA prompt, or error
-	return b.awaitPTYLoginOutcome(ctx, pending, email)
+	return b.awaitPTYLoginOutcome(ctx, pending, email, true)
 }
 
 // SubmitBlagoLogin2FA sends the 2FA verification code (TOTP or email) to a waiting `blago login` PTY.
@@ -300,10 +300,38 @@ func (b *BlagoBridge) SubmitBlagoLogin2FA(ctx context.Context, challengeID, code
 		pending.close()
 		return nil, fmt.Errorf("ошибка отправки 2FA-кода: %w", err)
 	}
-	return b.awaitPTYLoginOutcome(ctx, pending, "")
+	return b.awaitPTYLoginOutcome(ctx, pending, "", false)
 }
 
-func (b *BlagoBridge) awaitPTYLoginOutcome(ctx context.Context, pending *pendingPTYLogin, email string) (*BlagoLoginResult, error) {
+func (b *BlagoBridge) storePending2FA(pending *pendingPTYLogin) {
+	b.mu.Lock()
+	if b.pendingLogins == nil {
+		b.pendingLogins = make(map[string]*pendingPTYLogin)
+	}
+	for k, v := range b.pendingLogins {
+		if time.Since(v.createdAt) > 3*time.Minute {
+			v.close()
+			delete(b.pendingLogins, k)
+		}
+	}
+	b.pendingLogins[pending.id] = pending
+	b.mu.Unlock()
+
+	challengeID := pending.id
+	time.AfterFunc(3*time.Minute, func() {
+		b.mu.Lock()
+		p, ok := b.pendingLogins[challengeID]
+		if ok && p == pending {
+			delete(b.pendingLogins, challengeID)
+		}
+		b.mu.Unlock()
+		if ok && p == pending {
+			p.close()
+		}
+	})
+}
+
+func (b *BlagoBridge) awaitPTYLoginOutcome(ctx context.Context, pending *pendingPTYLogin, email string, allow2FA bool) (*BlagoLoginResult, error) {
 	deadline := time.NewTimer(45 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(150 * time.Millisecond)
@@ -329,29 +357,19 @@ func (b *BlagoBridge) awaitPTYLoginOutcome(ctx context.Context, pending *pending
 			}
 			return b.finalizeBlagoLogin(ctx, pending.userID, pending.userDir, pending.envName)
 		case <-ticker.C:
+			if !allow2FA {
+				continue
+			}
 			clean := pending.cleanOutput()
 			lower := strings.ToLower(clean)
 			if strings.Contains(lower, "код из приложения") || strings.Contains(lower, "код подтверждения") || strings.Contains(lower, "аутентификатора") {
-				// Store pending PTY login for 2FA submission (3 min TTL)
 				prompt := "Введите код подтверждения 2FA"
 				if strings.Contains(lower, "приложения") || strings.Contains(lower, "аутентификатора") {
 					prompt = "Введите 6-значный код из приложения-аутентификатора (TOTP)"
 				} else if strings.Contains(lower, "письма") {
 					prompt = "Введите код подтверждения из письма"
 				}
-				b.mu.Lock()
-				if b.pendingLogins == nil {
-					b.pendingLogins = make(map[string]*pendingPTYLogin)
-				}
-				// Prune stale challenges older than 3 minutes
-				for k, v := range b.pendingLogins {
-					if time.Since(v.createdAt) > 3*time.Minute {
-						v.close()
-						delete(b.pendingLogins, k)
-					}
-				}
-				b.pendingLogins[pending.id] = pending
-				b.mu.Unlock()
+				b.storePending2FA(pending)
 				return &BlagoLoginResult{
 					Linked:        false,
 					Requires2FA:   true,

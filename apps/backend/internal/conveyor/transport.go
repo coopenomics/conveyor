@@ -90,6 +90,8 @@ func (t *CLITransport) enqueue(ctx context.Context, fn func(context.Context) err
 	select {
 	case err := <-done:
 		return err
+	case <-t.stopCh:
+		return fmt.Errorf("conveyor: blago transport closed")
 	case <-ctx.Done():
 		return ctx.Err()
 	}

@@ -8,12 +8,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
+	"github.com/kandev/kandev/internal/auth/authn"
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
 )
@@ -229,13 +232,12 @@ func TestHTTPRoutesAndArtifactPublishModes(t *testing.T) {
 	require.Len(t, tr.createdReqs, 1)
 	require.Equal(t, "79:UX Spec", tr.createdReqs[0])
 
-	// 4. POST /api/v1/conveyor/sync with pull=true
+	// 4. POST /api/v1/conveyor/sync requires an active per-user Blagorost session
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/conveyor/sync", bytes.NewReader([]byte(`{"pull":true}`)))
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, 1, tr.pulls)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
 func TestBridgeWatcherDebouncesLocalEdit(t *testing.T) {
@@ -275,4 +277,62 @@ func TestBridgeWatcherDebouncesLocalEdit(t *testing.T) {
 
 	cancel()
 	<-done
+}
+
+func TestUserBlagoDirRejectsTraversal(t *testing.T) {
+	bridge := &BlagoBridge{}
+	for _, bad := range []string{"", "   ", ".", "..", "../etc", "foo..bar"} {
+		_, err := bridge.UserBlagoDir(bad)
+		require.Error(t, err, "expected error for userID=%q", bad)
+	}
+	dir, err := bridge.UserBlagoDir("user-123")
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(dir, filepath.Join("blago-users", "user-123")))
+}
+
+func TestFailClosedACLBeforeInitialSync(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	db := newTestDB(t)
+	store, err := NewStore(db, db)
+	require.NoError(t, err)
+
+	root := writeTestBlagoTree(t)
+	bridge := NewBridge(Config{BlagoDir: root, DisableWatcher: true}, store, &fakeTransport{}, nil)
+	require.NoError(t, bridge.ScanAndSync(ctx))
+
+	// Newly linked user whose initial blago pull has not finished yet (LastPullAt == "").
+	_, err = store.UpsertUserBlagoAccount(ctx, UserBlagoAccount{
+		UserID:        "user-new",
+		BlagoUsername: "newbie",
+		BlagoDir:      filepath.Join(t.TempDir(), "blago-users", "user-new"),
+		SessionStatus: "active",
+	})
+	require.NoError(t, err)
+
+	userCtx := authn.WithIdentity(ctx, authn.Identity{UserID: "user-new"})
+	require.ErrorIs(t, bridge.CheckProjectAccess(userCtx, "7"), ErrAccessDenied)
+	require.ErrorIs(t, bridge.CheckComponentAccess(userCtx, "79"), ErrAccessDenied)
+
+	projects, err := store.ListProjects(ctx, true)
+	require.NoError(t, err)
+	require.Empty(t, bridge.FilterProjectsForContext(userCtx, projects))
+
+	// Route-level ACL middleware must reject mutating component pipeline endpoints.
+	router := gin.New()
+	RegisterRoutes(router, bridge)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/conveyor/components/79/pipeline/prs", bytes.NewReader([]byte(`{"url":"https://github.com/coopenomics/conveyor/pull/1"}`)))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(userCtx)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusForbidden, w.Code)
+}
+
+func TestExtractSearchSnippetUTF8(t *testing.T) {
+	text := strings.Repeat("Кооперативная экономика и конвейер разработки. ", 10) + "КлючевойМаркер" + strings.Repeat(" Продолжение кириллического текста.", 10)
+	snippet, ok := extractSearchSnippet(text, "ключевоймаркер")
+	require.True(t, ok)
+	require.True(t, utf8.ValidString(snippet))
+	require.Contains(t, snippet, "КлючевойМаркер")
 }

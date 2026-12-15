@@ -74,6 +74,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 	})
 
 	g := router.Group("/api/v1/conveyor")
+	g.Use(conveyorACLMiddleware(bridge))
 
 	g.GET("/status", func(c *gin.Context) {
 		c.JSON(http.StatusOK, bridge.Status())

@@ -162,14 +162,14 @@ func (b *BlagoBridge) LinkedTasksByBlagoIssue(ctx context.Context) map[string]Li
 
 func (b *BlagoBridge) findExistingTaskByExternalID(ctx context.Context, externalID string) (*LinkedTaskSummary, error) {
 	var row LinkedTaskSummary
-	err := b.store.reader.GetContext(ctx, &row, `
+	err := b.store.reader.GetContext(ctx, &row, b.store.reader.Rebind(`
 		SELECT id, COALESCE(identifier, '') AS identifier, COALESCE(external_id, '') AS external_id,
 		       COALESCE(state, '') AS state, COALESCE(workflow_id, '') AS workflow_id,
 		       COALESCE(title, '') AS title, COALESCE(updated_at, '') AS updated_at
 		FROM tasks
 		WHERE external_id = ? AND archived_at IS NULL
 		LIMIT 1
-	`, externalID)
+	`), externalID)
 	if err != nil {
 		return nil, err
 	}
