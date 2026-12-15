@@ -458,7 +458,9 @@ func (b *BlagoBridge) SaveArtifact(ctx context.Context, req SaveArtifactRequest)
 			return nil, fmt.Errorf("conveyor: auto-publish requirement: %w", err)
 		}
 		if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.IsIsolated() {
-			_, _ = b.SyncUserBlago(ctx, acc.UserID)
+			if snap, serr := ScanBlagoDir(acc.BlagoDir); serr == nil {
+				b.mergeSnapshot(snap)
+			}
 		} else {
 			_ = b.ScanAndSync(ctx)
 		}
@@ -525,7 +527,9 @@ func (b *BlagoBridge) PublishArtifact(ctx context.Context, artifactID string) (*
 		return nil, err
 	}
 	if acc := b.CurrentUserBlagoAccount(ctx); acc != nil && acc.IsIsolated() {
-		_, _ = b.SyncUserBlago(ctx, acc.UserID)
+		if snap, serr := ScanBlagoDir(acc.BlagoDir); serr == nil {
+			b.mergeSnapshot(snap)
+		}
 	} else {
 		_ = b.ScanAndSync(ctx)
 	}

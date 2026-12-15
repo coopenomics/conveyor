@@ -436,6 +436,34 @@ func (b *BlagoBridge) setUserSyncing(userID string, active bool) {
 	}
 }
 
+// TriggerUserBlagoSyncAsync launches a background `blago pull` for userID (deduplicated if already running).
+func (b *BlagoBridge) TriggerUserBlagoSyncAsync(userID string) bool {
+	if userID == "" {
+		return false
+	}
+	b.mu.Lock()
+	if b.syncingUsers == nil {
+		b.syncingUsers = make(map[string]bool)
+	}
+	if b.syncingUsers[userID] {
+		b.mu.Unlock()
+		return true
+	}
+	b.syncingUsers[userID] = true
+	b.mu.Unlock()
+
+	go func() {
+		defer b.setUserSyncing(userID, false)
+		pullCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if _, syncErr := b.SyncUserBlago(pullCtx, userID); syncErr != nil {
+			b.logger.Warn("conveyor background user blago sync failed",
+				zap.String("user_id", userID), zap.Error(syncErr))
+		}
+	}()
+	return true
+}
+
 func (b *BlagoBridge) finalizeBlagoLogin(ctx context.Context, userID, userDir, envName string) (*BlagoLoginResult, error) {
 	username, coopname, ok := readBlagoSessionFile(userDir, envName)
 	if !ok || username == "" {
@@ -453,18 +481,7 @@ func (b *BlagoBridge) finalizeBlagoLogin(ctx context.Context, userID, userDir, e
 		return nil, err
 	}
 
-	// Start personal blago pull asynchronously so the login HTTP response returns immediately
-	// without hitting reverse-proxy timeouts on large workspaces.
-	b.setUserSyncing(userID, true)
-	go func() {
-		defer b.setUserSyncing(userID, false)
-		pullCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		if _, syncErr := b.SyncUserBlago(pullCtx, userID); syncErr != nil {
-			b.logger.Warn("conveyor initial user blago sync failed",
-				zap.String("user_id", userID), zap.String("blago_user", username), zap.Error(syncErr))
-		}
-	}()
+	b.TriggerUserBlagoSyncAsync(userID)
 
 	return &BlagoLoginResult{
 		Linked:        true,

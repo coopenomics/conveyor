@@ -44,6 +44,12 @@ export function BlagoAccountBadge({
 
   useEffect(() => {
     void load();
+    const onSyncStarted = () => {
+      setAccount((prev) => (prev ? { ...prev, syncing: true } : prev));
+      void load();
+    };
+    window.addEventListener("blago-sync-started", onSyncStarted);
+    return () => window.removeEventListener("blago-sync-started", onSyncStarted);
   }, [load]);
 
   // Poll /me/blago every 3s while background sync is running, then refresh projects once finished.

@@ -263,12 +263,8 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
     setSyncing(true);
     setErrorMsg(null);
     try {
-      const st = await syncConveyor(pull);
-      setStatus(st);
-      await loadTree();
-      if (selectedCompId) {
-        await loadComponent(selectedCompId);
-      }
+      await syncConveyor(pull);
+      window.dispatchEvent(new Event("blago-sync-started"));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Ошибка синхронизации с Благоростом");
     } finally {

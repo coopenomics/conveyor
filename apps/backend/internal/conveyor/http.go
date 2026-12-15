@@ -190,11 +190,8 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "требуется вход в Благорост"})
 			return
 		}
-		if _, err := bridge.SyncUserBlago(ctx, acc.UserID); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "status": bridge.Status()})
-			return
-		}
-		c.JSON(http.StatusOK, bridge.Status())
+		bridge.TriggerUserBlagoSyncAsync(acc.UserID)
+		c.JSON(http.StatusOK, gin.H{"syncing": true, "status": bridge.Status()})
 	})
 
 	g.GET("/projects", func(c *gin.Context) {
