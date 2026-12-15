@@ -52,6 +52,7 @@ import {
   updateComponentRepos,
   updateReleaseStage,
 } from "./api";
+import { BlagoAccountBadge } from "./BlagoAccountBadge";
 import { ConveyorMarkdown } from "./ConveyorMarkdown";
 import { MasterTimeWidget } from "./MasterTimeWidget";
 import { MiniPipelineProgress, PipelineBar, stageLabel } from "./PipelineBar";
@@ -521,6 +522,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           </div>
 
           <div className="flex items-center gap-2">
+            <BlagoAccountBadge onError={(m) => setErrorMsg(m)} />
             <div className="relative w-64">
               <IconSearch className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted-foreground" />
               <input
@@ -777,6 +779,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
+                  <BlagoAccountBadge onError={(m) => setErrorMsg(m)} />
                   <button
                     type="button"
                     onClick={() => setShowReposModal(true)}

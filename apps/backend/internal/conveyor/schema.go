@@ -118,6 +118,17 @@ CREATE TABLE IF NOT EXISTS conveyor_pipelines (
 
 CREATE INDEX IF NOT EXISTS idx_conveyor_pipelines_component
 	ON conveyor_pipelines(component_blago_id);
+
+CREATE TABLE IF NOT EXISTS conveyor_user_blago_accounts (
+	user_id TEXT PRIMARY KEY,
+	blago_username TEXT NOT NULL,
+	blago_coopname TEXT NOT NULL DEFAULT 'voskhod',
+	blago_env TEXT NOT NULL DEFAULT 'production',
+	blago_dir TEXT NOT NULL DEFAULT '',
+	session_status TEXT NOT NULL DEFAULT 'active',
+	linked_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
 `
 
 // InitSchema idempotently creates all conveyor_* tables without touching upstream Kandev schema.

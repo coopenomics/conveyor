@@ -687,5 +687,6 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 	if err != nil {
 		return "", err
 	}
+	b.AssignTaskToUser(ctx, created.Task.ID, "")
 	return created.Task.ID, nil
 }

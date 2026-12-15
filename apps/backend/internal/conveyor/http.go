@@ -79,6 +79,78 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		c.JSON(http.StatusOK, bridge.Status())
 	})
 
+	g.GET("/me/blago", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
+		uid := bridge.CurrentRequestUserID(ctx)
+		if uid == "" {
+			c.JSON(http.StatusOK, gin.H{
+				"linked":         false,
+				"session_status": "unlinked",
+				"blago_username": bridge.blagoActiveUsername(),
+			})
+			return
+		}
+		acc, err := bridge.Store().GetUserBlagoAccount(ctx, uid)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusOK, gin.H{
+				"user_id":        uid,
+				"linked":         false,
+				"session_status": "unlinked",
+				"blago_username": bridge.blagoActiveUsername(),
+			})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"user_id":        acc.UserID,
+			"linked":         acc.SessionStatus == "active",
+			"session_status": acc.SessionStatus,
+			"blago_username": acc.BlagoUsername,
+			"blago_coopname": acc.BlagoCoopname,
+			"blago_env":      acc.BlagoEnv,
+			"linked_at":      acc.LinkedAt,
+		})
+	})
+
+	g.POST("/me/blago/link", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
+		var body struct {
+			BlagoUsername string `json:"blago_username"`
+			BlagoCoopname string `json:"blago_coopname"`
+			BlagoEnv      string `json:"blago_env"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		acc, err := bridge.LinkCurrentUserBlago(ctx, body.BlagoUsername, body.BlagoCoopname, body.BlagoEnv)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"user_id":        acc.UserID,
+			"linked":         true,
+			"session_status": acc.SessionStatus,
+			"blago_username": acc.BlagoUsername,
+			"blago_coopname": acc.BlagoCoopname,
+			"blago_env":      acc.BlagoEnv,
+			"linked_at":      acc.LinkedAt,
+		})
+	})
+
+	g.POST("/me/blago/logout", func(c *gin.Context) {
+		ctx := requestContextWithGinIdentity(c)
+		uid := bridge.CurrentRequestUserID(ctx)
+		if uid != "" {
+			_ = bridge.Store().MarkUserBlagoSessionStatus(ctx, uid, "unlinked")
+		}
+		c.JSON(http.StatusOK, gin.H{"linked": false, "session_status": "unlinked"})
+	})
+
 	g.GET("/catalog", func(c *gin.Context) {
 		cat, err := bridge.ListCatalog(c.Request.Context())
 		if err != nil {
@@ -245,7 +317,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		p, err := bridge.TransitionComponentPipeline(c.Request.Context(), id, req)
+		p, err := bridge.TransitionComponentPipeline(requestContextWithGinIdentity(c), id, req)
 		if errors.Is(err, ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
 			return
@@ -263,7 +335,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			Note string `json:"note"`
 		}
 		_ = c.ShouldBindJSON(&body)
-		p, err := bridge.ApproveComponentPipeline(c.Request.Context(), id, body.Note)
+		p, err := bridge.ApproveComponentPipeline(requestContextWithGinIdentity(c), id, body.Note)
 		if errors.Is(err, ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
 			return
@@ -317,7 +389,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		id := c.Param("id")
 		var req LaunchIssueRequest
 		_ = c.ShouldBindJSON(&req)
-		res, err := bridge.LaunchIssue(c.Request.Context(), id, req)
+		res, err := bridge.LaunchIssue(requestContextWithGinIdentity(c), id, req)
 		if errors.Is(err, ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 			return
@@ -337,7 +409,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			WorkflowID     string `json:"workflow_id"`
 		}
 		_ = c.ShouldBindJSON(&body)
-		res, err := bridge.LaunchComponentOrchestrator(c.Request.Context(), id, body.WorkspaceID, body.AgentProfileID, body.WorkflowID)
+		res, err := bridge.LaunchComponentOrchestrator(requestContextWithGinIdentity(c), id, body.WorkspaceID, body.AgentProfileID, body.WorkflowID)
 		if errors.Is(err, ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
 			return
@@ -361,7 +433,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		res, err := bridge.LaunchBMADPhase(c.Request.Context(), id, body.Phase, body.WorkspaceID, body.AgentProfileID, body.WorkflowID)
+		res, err := bridge.LaunchBMADPhase(requestContextWithGinIdentity(c), id, body.Phase, body.WorkspaceID, body.AgentProfileID, body.WorkflowID)
 		if errors.Is(err, ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
 			return

@@ -263,9 +263,13 @@ func (b *BlagoBridge) LaunchIssue(ctx context.Context, issueID string, req Launc
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
 	}
 
+	blagoUser := b.CurrentUserBlagoUsername(ctx)
+	if blagoUser == "" {
+		blagoUser = "ant"
+	}
 	desc := fmt.Sprintf(
-		"Задача Благороста: **%s**\nПроект: %s (#%s) · Компонент: %s (#%s)\n\n%s\n\n---\nПравила BLAGODEV:\n- Используй MCP-сервер `blago` (`/mcp/blago`) для чтения артефактов, контекста и обновления релизов.\n- Работай прямо на поднятых дев-стендах, не поднимай дубли Docker-стеков в изолированных worktree.\n- Коммиты оформляй по канону `[%s][@ant] <type>: <действие> — <зачем>`.",
-		found.ID, found.ProjectTitle, found.ProjectID, found.ComponentTitle, found.ComponentID, found.Description, found.ID,
+		"Задача Благороста: **%s**\nПроект: %s (#%s) · Компонент: %s (#%s)\n\n%s\n\n---\nПравила BLAGODEV:\n- Используй MCP-сервер `blago` (`/mcp/blago`) для чтения артефактов, контекста и обновления релизов.\n- Работай прямо на поднятых дев-стендах, не поднимай дубли Docker-стеков в изолированных worktree.\n- Коммиты оформляй по канону `[%s][@%s] <type>: <действие> — <зачем>`.",
+		found.ID, found.ProjectTitle, found.ProjectID, found.ComponentTitle, found.ComponentID, found.Description, found.ID, blagoUser,
 	)
 
 	startAgent := true
@@ -277,6 +281,7 @@ func (b *BlagoBridge) LaunchIssue(ctx context.Context, issueID string, req Launc
 		"blago_issue_id":     found.ID,
 		"blago_component_id": found.ComponentID,
 		"blago_project_id":   found.ProjectID,
+		"blago_user":         blagoUser,
 	}
 	if profileID != "" {
 		meta[taskmodels.MetaKeyAgentProfileID] = profileID
@@ -297,6 +302,7 @@ func (b *BlagoBridge) LaunchIssue(ctx context.Context, issueID string, req Launc
 	if err != nil {
 		return nil, fmt.Errorf("conveyor: create BLAGODEV task: %w", err)
 	}
+	b.AssignTaskToUser(ctx, created.Task.ID, "")
 
 	if req.ReleaseID != "" {
 		_ = b.store.AttachReleaseTask(ctx, ReleaseTask{
@@ -381,6 +387,7 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 	if err != nil {
 		return nil, fmt.Errorf("conveyor: create orchestrator task: %w", err)
 	}
+	b.AssignTaskToUser(ctx, created.Task.ID, "")
 
 	_ = b.store.UpdateComponentCoordinator(ctx, comp.BlagoID, created.Task.ID)
 	return &LaunchResult{
@@ -454,6 +461,7 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 	if err != nil {
 		return nil, fmt.Errorf("conveyor: create BMAD phase task: %w", err)
 	}
+	b.AssignTaskToUser(ctx, created.Task.ID, "")
 
 	return &LaunchResult{
 		TaskID:     created.Task.ID,

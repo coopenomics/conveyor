@@ -463,3 +463,29 @@ export function attachPipelinePR(
     pr,
   );
 }
+
+export interface UserBlagoStatus {
+  user_id?: string;
+  linked: boolean;
+  session_status: "active" | "expired" | "unlinked";
+  blago_username: string;
+  blago_coopname?: string;
+  blago_env?: string;
+  linked_at?: string;
+}
+
+export function getMyBlagoAccount() {
+  return fetchJson<UserBlagoStatus>("/api/v1/conveyor/me/blago", { cache: "no-store" });
+}
+
+export function linkMyBlagoAccount(payload: {
+  blago_username: string;
+  blago_coopname?: string;
+  blago_env?: string;
+}) {
+  return postJson<UserBlagoStatus>("/api/v1/conveyor/me/blago/link", payload);
+}
+
+export function logoutMyBlagoAccount() {
+  return postJson<UserBlagoStatus>("/api/v1/conveyor/me/blago/logout", {});
+}

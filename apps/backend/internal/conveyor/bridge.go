@@ -310,6 +310,11 @@ func (b *BlagoBridge) SyncNow(ctx context.Context, pull bool) error {
 	if pull && b.transport != nil {
 		if err := b.transport.Pull(ctx, ""); err != nil {
 			b.setError(err)
+			if isBlagoAuthError(err) {
+				if uid := b.CurrentRequestUserID(ctx); uid != "" {
+					_ = b.store.MarkUserBlagoSessionStatus(ctx, uid, "expired")
+				}
+			}
 			return err
 		}
 		b.mu.Lock()
