@@ -616,16 +616,16 @@ func (b *BlagoBridge) mergeSnapshot(incoming *BlagoSnapshot) {
 			b.snapshot.Components = append(b.snapshot.Components, c)
 		}
 	}
-	// Merge issues by BlagoID
+	// Merge issues by ID
 	issueIdx := make(map[string]int, len(b.snapshot.Issues))
 	for i, iss := range b.snapshot.Issues {
-		issueIdx[iss.BlagoID] = i
+		issueIdx[iss.ID] = i
 	}
 	for _, iss := range incoming.Issues {
-		if idx, ok := issueIdx[iss.BlagoID]; ok {
+		if idx, ok := issueIdx[iss.ID]; ok {
 			b.snapshot.Issues[idx] = iss
 		} else {
-			issueIdx[iss.BlagoID] = len(b.snapshot.Issues)
+			issueIdx[iss.ID] = len(b.snapshot.Issues)
 			b.snapshot.Issues = append(b.snapshot.Issues, iss)
 		}
 	}

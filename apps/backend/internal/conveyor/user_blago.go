@@ -316,13 +316,13 @@ func (b *BlagoBridge) FilterProjectsForContext(ctx context.Context, projects []P
 }
 
 // FilterPipelinesForContext filters dashboard pipelines to only components accessible to the current user.
-func (b *BlagoBridge) FilterPipelinesForContext(ctx context.Context, items []DashboardPipelineItem) []DashboardPipelineItem {
+func (b *BlagoBridge) FilterPipelinesForContext(ctx context.Context, items []Pipeline) []Pipeline {
 	acc := b.CurrentUserBlagoAccount(ctx)
 	if acc == nil || !acc.IsIsolated() {
 		return items
 	}
 	if acc.SessionStatus != "active" {
-		return []DashboardPipelineItem{}
+		return []Pipeline{}
 	}
 	if len(acc.AllowedComponentIDs()) == 0 && len(acc.AllowedProjectIDs()) == 0 && acc.LastPullAt == "" {
 		return items
@@ -335,7 +335,7 @@ func (b *BlagoBridge) FilterPipelinesForContext(ctx context.Context, items []Das
 	for _, id := range acc.AllowedComponentIDs() {
 		compSet[id] = struct{}{}
 	}
-	out := make([]DashboardPipelineItem, 0, len(items))
+	out := make([]Pipeline, 0, len(items))
 	for _, item := range items {
 		_, okComp := compSet[item.ComponentBlagoID]
 		_, okProj := projSet[item.ProjectBlagoID]
