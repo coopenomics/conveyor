@@ -108,6 +108,7 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 			"user_id":          acc.UserID,
 			"linked":           acc.SessionStatus == "active",
 			"isolated":         acc.IsIsolated(),
+			"syncing":          bridge.IsUserSyncing(acc.UserID),
 			"session_status":   acc.SessionStatus,
 			"blago_username":   acc.BlagoUsername,
 			"blago_coopname":   acc.BlagoCoopname,

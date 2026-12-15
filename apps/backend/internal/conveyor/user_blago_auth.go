@@ -416,6 +416,26 @@ func sanitizeLoginError(cleanOut, email string) string {
 	return strings.Join(kept, " | ")
 }
 
+// IsUserSyncing reports whether a background blago pull is currently running for userID.
+func (b *BlagoBridge) IsUserSyncing(userID string) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.syncingUsers != nil && b.syncingUsers[userID]
+}
+
+func (b *BlagoBridge) setUserSyncing(userID string, active bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.syncingUsers == nil {
+		b.syncingUsers = make(map[string]bool)
+	}
+	if active {
+		b.syncingUsers[userID] = true
+	} else {
+		delete(b.syncingUsers, userID)
+	}
+}
+
 func (b *BlagoBridge) finalizeBlagoLogin(ctx context.Context, userID, userDir, envName string) (*BlagoLoginResult, error) {
 	username, coopname, ok := readBlagoSessionFile(userDir, envName)
 	if !ok || username == "" {
@@ -433,53 +453,28 @@ func (b *BlagoBridge) finalizeBlagoLogin(ctx context.Context, userID, userDir, e
 		return nil, err
 	}
 
-	// Run personal blago pull (wait up to 25s synchronously so user immediately sees their projects;
-	// if it takes longer, continue in background).
-	syncDone := make(chan int, 1)
+	// Start personal blago pull asynchronously so the login HTTP response returns immediately
+	// without hitting reverse-proxy timeouts on large workspaces.
+	b.setUserSyncing(userID, true)
 	go func() {
-		pullCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer b.setUserSyncing(userID, false)
+		pullCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		count, syncErr := b.SyncUserBlago(pullCtx, userID)
-		if syncErr != nil {
+		if _, syncErr := b.SyncUserBlago(pullCtx, userID); syncErr != nil {
 			b.logger.Warn("conveyor initial user blago sync failed",
 				zap.String("user_id", userID), zap.String("blago_user", username), zap.Error(syncErr))
 		}
-		syncDone <- count
 	}()
 
-	select {
-	case count := <-syncDone:
-		return &BlagoLoginResult{
-			Linked:        true,
-			SessionStatus: acc.SessionStatus,
-			BlagoUsername: acc.BlagoUsername,
-			BlagoCoopname: acc.BlagoCoopname,
-			BlagoEnv:      acc.BlagoEnv,
-			Isolated:      true,
-			Syncing:       false,
-			ProjectsCount: count,
-		}, nil
-	case <-time.After(25 * time.Second):
-		return &BlagoLoginResult{
-			Linked:        true,
-			SessionStatus: acc.SessionStatus,
-			BlagoUsername: acc.BlagoUsername,
-			BlagoCoopname: acc.BlagoCoopname,
-			BlagoEnv:      acc.BlagoEnv,
-			Isolated:      true,
-			Syncing:       true,
-		}, nil
-	case <-ctx.Done():
-		return &BlagoLoginResult{
-			Linked:        true,
-			SessionStatus: acc.SessionStatus,
-			BlagoUsername: acc.BlagoUsername,
-			BlagoCoopname: acc.BlagoCoopname,
-			BlagoEnv:      acc.BlagoEnv,
-			Isolated:      true,
-			Syncing:       true,
-		}, nil
-	}
+	return &BlagoLoginResult{
+		Linked:        true,
+		SessionStatus: acc.SessionStatus,
+		BlagoUsername: acc.BlagoUsername,
+		BlagoCoopname: acc.BlagoCoopname,
+		BlagoEnv:      acc.BlagoEnv,
+		Isolated:      true,
+		Syncing:       true,
+	}, nil
 }
 
 // LogoutCurrentUserBlago deletes the user's on-disk Blagorost session token and clears their ACL.

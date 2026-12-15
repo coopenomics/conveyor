@@ -468,6 +468,7 @@ export interface UserBlagoStatus {
   user_id?: string;
   linked: boolean;
   isolated?: boolean;
+  syncing?: boolean;
   session_status: "active" | "expired" | "unlinked";
   blago_username: string;
   blago_coopname?: string;

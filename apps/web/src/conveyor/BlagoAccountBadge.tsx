@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { IconAlertTriangle, IconKey, IconLogout, IconShieldCheck, IconUserCheck, IconX } from "@tabler/icons-react";
+import {
+  IconAlertTriangle,
+  IconKey,
+  IconLoader2,
+  IconLogout,
+  IconShieldCheck,
+  IconUserCheck,
+  IconX,
+} from "@tabler/icons-react";
 import {
   type UserBlagoStatus,
   getMyBlagoAccount,
@@ -37,6 +45,23 @@ export function BlagoAccountBadge({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Poll /me/blago every 3s while background sync is running, then refresh projects once finished.
+  useEffect(() => {
+    if (!account?.syncing) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await getMyBlagoAccount();
+        setAccount(next);
+        if (!next.syncing) {
+          onAuthChanged?.();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [account?.syncing, onAuthChanged]);
 
   const resetForm = () => {
     setPassword("");
@@ -131,6 +156,8 @@ export function BlagoAccountBadge({
       >
         {isExpired ? (
           <IconAlertTriangle className="h-3.5 w-3.5" />
+        ) : account?.syncing ? (
+          <IconLoader2 className="h-3.5 w-3.5 animate-spin" />
         ) : isLinked ? (
           <IconShieldCheck className="h-3.5 w-3.5" />
         ) : (
@@ -139,9 +166,11 @@ export function BlagoAccountBadge({
         <span>
           {isExpired
             ? "Благорост: истёк"
-            : isLinked
-              ? `@${account.blago_username}`
-              : "Войти в Благорост"}
+            : isLinked && account?.syncing
+              ? `@${account.blago_username} · синхронизация...`
+              : isLinked
+                ? `@${account.blago_username}`
+                : "Войти в Благорост"}
         </span>
       </button>
 

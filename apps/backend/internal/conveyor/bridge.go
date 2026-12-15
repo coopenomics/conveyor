@@ -61,6 +61,7 @@ type BlagoBridge struct {
 	snapshot       *BlagoSnapshot
 	userTransports map[string]*CLITransport
 	pendingLogins  map[string]*pendingPTYLogin
+	syncingUsers   map[string]bool
 	watcherActive  bool
 	lastSyncAt     time.Time
 	lastPullAt     time.Time
