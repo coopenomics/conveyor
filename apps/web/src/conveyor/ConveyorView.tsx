@@ -19,6 +19,7 @@ import {
   IconStack2,
   IconX,
 } from "@tabler/icons-react";
+import { linkToTask } from "@/lib/links";
 import { useRouter } from "@/lib/routing/client-router";
 import {
   type BlagoIssue,
@@ -1145,7 +1146,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                       {linked ? (
                                         <button
                                           type="button"
-                                          onClick={() => router.push(`/tasks/${linked.task_id}`)}
+                                          onClick={() => router.push(linkToTask(linked.task_id))}
                                           className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500 hover:bg-emerald-500/20"
                                         >
                                           <IconExternalLink className="h-3 w-3" />
@@ -1216,7 +1217,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                                   type="button"
                                   onClick={() =>
                                     router.push(
-                                      `/tasks/${detail.linked_tasks![selectedIssue.id].task_id}`,
+                                      linkToTask(detail.linked_tasks![selectedIssue.id].task_id),
                                     )
                                   }
                                   className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"

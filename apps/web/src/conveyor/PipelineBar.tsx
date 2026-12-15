@@ -14,6 +14,7 @@ import {
   IconShieldCheck,
   IconX,
 } from "@tabler/icons-react";
+import { linkToTask } from "@/lib/links";
 import { useRouter } from "@/lib/routing/client-router";
 import {
   type ConveyorPipeline,
@@ -421,7 +422,7 @@ export function PipelineBar({
               onClick={() =>
                 onOpenAgentTask
                   ? onOpenAgentTask(pipeline.active_task_id)
-                  : router.push(`/tasks/${pipeline.active_task_id}`)
+                  : router.push(linkToTask(pipeline.active_task_id))
               }
               className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-500 hover:bg-emerald-500/20"
             >

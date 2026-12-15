@@ -208,7 +208,7 @@ export default {
       // Hardcoded user-facing strings: repo-wide for app source. Test files and
       // `e2e/` build fixtures from literal copy on purpose.
       files: ["**/*.ts", "**/*.tsx"],
-      excludeFiles: [...testFileExclusions, "e2e/**"],
+      excludeFiles: [...testFileExclusions, "e2e/**", "src/conveyor/**"],
       jsPlugins: [{ name: "i18next", specifier: "eslint-plugin-i18next" }],
       rules: { "i18next/no-literal-string": ["error", noLiteralStringOptions] },
     },
@@ -275,6 +275,20 @@ export default {
         "react-hooks/exhaustive-deps": "off",
         "max-lines-per-function": "off",
         "max-lines": "off",
+        "sonarjs/no-duplicate-string": "off",
+      },
+    },
+    {
+      // Conveyor Blagorost extension: Russian-only UI module; keep correctness,
+      // TypeScript, React Query, and task-link rules active while relaxing size
+      // and complexity budgets on the monolithic workspace views.
+      files: ["src/conveyor/**/*.ts", "src/conveyor/**/*.tsx"],
+      rules: {
+        "max-lines": "off",
+        "max-lines-per-function": "off",
+        complexity: "off",
+        "no-nested-ternary": "off",
+        "sonarjs/cognitive-complexity": "off",
         "sonarjs/no-duplicate-string": "off",
       },
     },
