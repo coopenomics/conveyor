@@ -653,7 +653,7 @@ func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Componen
 	}
 	wfID := ""
 	for _, wf := range cat.Workflows {
-		if strings.Contains(strings.ToLower(wf.Name), "продуктовый") {
+		if strings.EqualFold(strings.TrimSpace(wf.Name), "development") {
 			wfID = wf.ID
 			break
 		}
