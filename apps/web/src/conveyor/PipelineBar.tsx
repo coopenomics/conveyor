@@ -509,7 +509,7 @@ export function PipelineBar({
                 type="button"
                 disabled={busy}
                 onClick={() =>
-                  void handleTransition("audit", true, "Blackbox зелёный — передано на аудит")
+                  void handleTransition("audit", true, "Blackbox зелёный: передано на аудит")
                 }
                 className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
               >
@@ -595,7 +595,7 @@ export function PipelineBar({
                     nextStageAfterTestnet !== "approval",
                     nextStageAfterTestnet === "approval"
                       ? "Тестнет пройден, ждёт одобрения на Прод"
-                      : "Тестнет пройден — выкладка в Продакшн",
+                      : "Тестнет пройден: выкладка в Продакшн",
                   )
                 }
                 className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 ${
@@ -623,11 +623,7 @@ export function PipelineBar({
               type="button"
               disabled={busy}
               onClick={() =>
-                void handleTransition(
-                  "retro",
-                  false,
-                  "Релиз выкачен в Продакшн — передано на Ретро",
-                )
+                void handleTransition("retro", false, "Релиз выкачен в Продакшн: передано на Ретро")
               }
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
@@ -865,7 +861,7 @@ export function PipelineBar({
                   {h.from_stage ? `${stageLabel(h.from_stage)} → ` : ""}
                   {stageLabel(h.to_stage || "")}
                 </span>
-                {h.note && <span>— {h.note}</span>}
+                {h.note && <span>- {h.note}</span>}
               </div>
             ))}
           </div>

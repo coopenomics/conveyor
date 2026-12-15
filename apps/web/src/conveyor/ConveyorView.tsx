@@ -1209,9 +1209,9 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                           <div className="max-h-[60vh] overflow-y-auto p-4">
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                               <div className="flex items-center gap-2">
-                                <span>Приоритет: {selectedIssue.priority || "—"}</span>
+                                <span>Приоритет: {selectedIssue.priority || "-"}</span>
                                 <span>·</span>
-                                <span>Субмастер: {selectedIssue.submaster || "—"}</span>
+                                <span>Субмастер: {selectedIssue.submaster || "-"}</span>
                               </div>
                               {detail.linked_tasks?.[selectedIssue.id] ? (
                                 <button
@@ -1913,7 +1913,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                       void handleCreateRelease();
                     }
                   }}
-                  placeholder="Например: v1.0.0 — Первый релиз"
+                  placeholder="Например: v1.0.0: Первый релиз"
                   className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-xs focus:border-primary focus:outline-none"
                 />
               </div>

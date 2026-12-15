@@ -207,16 +207,19 @@ export function BlagoAccountBadge({
             {isLinked && !challengeId && (
               <div className="mb-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
                 <div>
-                  Активна личная сессия <strong>@{account?.blago_username}</strong> ({account?.blago_coopname || "voskhod"}).
+                  Активна личная сессия <strong>@{account?.blago_username}</strong> (
+                  {account?.blago_coopname || "voskhod"}).
                 </div>
                 <div className="mt-0.5 text-[11px] opacity-85">
-                  Проектов по правам: {account?.projects_count ?? 0} · Компонентов: {account?.components_count ?? 0}
+                  Проектов по правам: {account?.projects_count ?? 0} · Компонентов:{" "}
+                  {account?.components_count ?? 0}
                 </div>
               </div>
             )}
 
             <p className="mb-3 text-xs text-muted-foreground">
-              Введите email и пароль от кооператива (или WIF-ключ). Пароль не сохраняется — токен сессии хранится в вашей изолированной папке.
+              Введите email и пароль от кооператива (или WIF-ключ). Пароль не сохраняется: токен
+              сессии хранится в вашей изолированной папке.
             </p>
 
             {localErr && (
@@ -231,7 +234,9 @@ export function BlagoAccountBadge({
                   {challengePrompt}
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-muted-foreground">Код 2FA</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Код 2FA
+                  </label>
                   <input
                     type="text"
                     autoFocus
@@ -266,7 +271,9 @@ export function BlagoAccountBadge({
             ) : (
               <div className="flex flex-col gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-muted-foreground">Email в кооперативе</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Email в кооперативе
+                  </label>
                   <input
                     type="email"
                     autoFocus
@@ -286,7 +293,8 @@ export function BlagoAccountBadge({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && email.trim() && password && !busy) void handleLogin();
+                      if (e.key === "Enter" && email.trim() && password && !busy)
+                        void handleLogin();
                     }}
                     placeholder="••••••••"
                     className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-xs focus:border-primary focus:outline-none"
