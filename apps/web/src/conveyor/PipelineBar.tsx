@@ -5,7 +5,6 @@ import {
   IconArrowRight,
   IconCheck,
   IconChecklist,
-  IconExternalLink,
   IconGitPullRequest,
   IconHistory,
   IconPlayerPlay,
@@ -14,8 +13,6 @@ import {
   IconShieldCheck,
   IconX,
 } from "@tabler/icons-react";
-import { linkToTask } from "@/lib/links";
-import { useRouter } from "@/lib/routing/client-router";
 import {
   type ConveyorPipeline,
   type PipelineStage,
@@ -130,7 +127,7 @@ function lineSegments(pipeline: ConveyorPipeline): LineSegment[] {
   let prepCurrentAssigned = false;
   for (const item of PREP_ITEMS) {
     const isEnabled = enabled.has(item.phase) && pipeline[item.key] !== "disabled";
-    const done = pipeline[item.key] === "done";
+    const done = pipeline[item.key] === "done" || pipeline.stage_done?.[item.phase] === true;
     let state: LineSegment["state"] = "todo";
     if (!isEnabled) state = "off";
     else if (done) state = "done";
@@ -147,7 +144,11 @@ function lineSegments(pipeline: ConveyorPipeline): LineSegment[] {
     let state: LineSegment["state"] = "todo";
     if (!isEnabled) state = "off";
     else if (idx === stageIdx) state = "current";
-    else if (idx < stageIdx) state = "done";
+    else if (
+      pipeline.stage_done?.[st.id] === true ||
+      (pipeline.stage_done?.[st.id] === undefined && idx < stageIdx)
+    )
+      state = "done";
     if (st.id === "audit" && pipeline.audit_round > 0 && state !== "off") {
       segs.push({
         id: st.id,
@@ -211,7 +212,6 @@ export function PipelineBar({
   pipeline,
   onUpdated,
   onRunPrepPhase,
-  onOpenAgentTask,
   onError,
 }: {
   pipeline: ConveyorPipeline;
@@ -220,7 +220,6 @@ export function PipelineBar({
   onOpenAgentTask?: (taskId: string) => void;
   onError: (msg: string) => void;
 }) {
-  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [openDrawer, setOpenDrawer] = useState<"none" | "prep" | "prs" | "history" | "reject">(
     "none",
@@ -264,6 +263,46 @@ export function PipelineBar({
       onUpdated(res.pipeline);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Не удалось обновить этап проектирования");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isStageDoneUI = (key: string): boolean => {
+    const prepItem = PREP_ITEMS.find((i) => i.phase === key);
+    if (prepItem) return pipeline[prepItem.key] === "done" || pipeline.stage_done?.[key] === true;
+    if (pipeline.stage_done?.[key] !== undefined) return pipeline.stage_done[key];
+    return MAIN_ORDER.indexOf(key as PipelineStage) < MAIN_ORDER.indexOf(pipeline.stage);
+  };
+
+  const handleToggleStageDone = async (key: string) => {
+    const prepItem = PREP_ITEMS.find((i) => i.phase === key);
+    if (prepItem) {
+      await handleTogglePrepDone(prepItem.key);
+      return;
+    }
+    const marking = !isStageDoneUI(key);
+    setBusy(true);
+    try {
+      const res = await updatePipelineOptions(pipeline.component_blago_id, {
+        stage_done: { [key]: marking },
+      });
+      onUpdated(res.pipeline);
+      // Marking the current stage done skips the line forward (manual move,
+      // same session, nothing sent to the agent).
+      if (marking && key === pipeline.stage) {
+        const nxt = nextForwardStage(pipeline.stage, res.pipeline);
+        if (nxt !== pipeline.stage) {
+          const moved = await transitionPipeline(pipeline.component_blago_id, {
+            target_stage: nxt,
+            run_automation: false,
+            note: `Этап «${stageLabel(key)}» отмечен готовым`,
+          });
+          onUpdated(moved.pipeline);
+        }
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Не удалось отметить этап готовым");
     } finally {
       setBusy(false);
     }
@@ -483,18 +522,6 @@ export function PipelineBar({
                 <IconSend className="h-3.5 w-3.5" />
                 <span>Промпт этапа</span>
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenAgentTask
-                    ? onOpenAgentTask(projectChatId)
-                    : router.push(linkToTask(projectChatId))
-                }
-                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-500 hover:bg-emerald-500/20"
-              >
-                <IconExternalLink className="h-3.5 w-3.5" />
-                <span>Чат проекта</span>
-              </button>
             </>
           )}
 
@@ -533,6 +560,22 @@ export function PipelineBar({
                 >
                   <IconArrowBackUp className="h-3.5 w-3.5" />
                   <span>В Дев</span>
+                </button>
+              )}
+              {pipeline.stage === "prep" && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void handleTransition(
+                      "done",
+                      "Конвейер закрыт Мастером на этапе проектирования",
+                    )
+                  }
+                  title="Закрыть конвейер в «Готово» без перехода в работу"
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-muted disabled:opacity-50"
+                >
+                  <span>Закрыть конвейер</span>
                 </button>
               )}
               <button
@@ -591,46 +634,45 @@ export function PipelineBar({
             </span>
             {ALL_STAGE_KEYS.map((st) => {
               const prepItem = PREP_ITEMS.find((i) => i.phase === st.key);
-              const done = prepItem ? pipeline[prepItem.key] === "done" : false;
+              const done = isStageDoneUI(st.key);
               return (
-                <span key={st.key} className="inline-flex items-center gap-1">
-                  <label
-                    className="flex cursor-pointer items-center gap-1.5"
-                    title={`Включить этап «${st.label}» в процесс`}
+                <span key={st.key} className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={enabled.has(st.key)}
+                    disabled={busy}
+                    title={`Этап «${st.label}» включён в процесс`}
+                    onChange={() => void handleToggleStage(st.key)}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={done}
+                    onClick={() => void handleToggleStageDone(st.key)}
+                    title={
+                      done
+                        ? `Снять готовность этапа «${st.label}»`
+                        : `Отметить этап «${st.label}» готовым`
+                    }
+                    className={`inline-flex h-4 w-4 items-center justify-center rounded border ${
+                      done
+                        ? "border-emerald-500 bg-emerald-500 text-white"
+                        : "border-border text-transparent hover:text-muted-foreground"
+                    }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={enabled.has(st.key)}
-                      disabled={busy}
-                      onChange={() => void handleToggleStage(st.key)}
-                    />
-                    <span>{st.label}</span>
-                  </label>
+                    <IconCheck className="h-3 w-3" />
+                  </button>
+                  <span>{st.label}</span>
                   {prepItem && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleTogglePrepDone(prepItem.key)}
-                        title={done ? "Снять отметку готовности" : "Отметить этап готовым"}
-                        className={`rounded border px-1 text-[10px] leading-4 ${
-                          done
-                            ? "border-emerald-500/60 text-emerald-500"
-                            : "border-border text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        <IconCheck className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => onRunPrepPhase(prepItem.phase)}
-                        title={`Отправить агенту проекта промпт фазы «${prepItem.label}» (та же сессия)`}
-                        className="rounded p-0.5 text-muted-foreground hover:text-primary"
-                      >
-                        <IconPlayerPlay className="h-3 w-3" />
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onRunPrepPhase(prepItem.phase)}
+                      title={`Отправить агенту проекта промпт фазы «${prepItem.label}» (та же сессия)`}
+                      className="rounded p-0.5 text-muted-foreground hover:text-primary"
+                    >
+                      <IconPlayerPlay className="h-3 w-3" />
+                    </button>
                   )}
                 </span>
               );

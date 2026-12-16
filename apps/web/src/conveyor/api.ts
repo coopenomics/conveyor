@@ -189,6 +189,7 @@ export interface ConveyorPipeline {
   enabled_stages?: string[];
   orchestrator_task_id?: string;
   stage_context_dirty?: boolean;
+  stage_done?: Record<string, boolean>;
   audit_round: number;
   pending_target_stage: string;
   pending_summary: string;
@@ -480,6 +481,7 @@ export function updatePipelineOptions(
     audit_required?: boolean;
     retro_required?: boolean;
     enabled_stages?: string[];
+    stage_done?: Record<string, boolean>;
   },
 ) {
   return patchJson<{ pipeline: ConveyorPipeline }>(
