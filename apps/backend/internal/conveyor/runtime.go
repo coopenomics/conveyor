@@ -282,6 +282,7 @@ func (b *BlagoBridge) healWorkflowStepProfile(ctx context.Context, workflowID, s
 
 // EnsureEpicReviewWorkflow creates (or reuses and self-heals) the dedicated BMAD Epic workflow
 // with In Progress bound to Developer and Auto-Review bound to Auditor (when present).
+//nolint:funlen // Workflow, step definitions, and event wiring are created in one transaction.
 func (b *BlagoBridge) EnsureEpicReviewWorkflow(ctx context.Context, workspaceID string) (string, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
 	if workspaceID == "" {

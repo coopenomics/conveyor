@@ -378,46 +378,58 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 
 // NextForwardStage returns the next active stage after `from`, skipping disabled optional stages.
 func NextForwardStage(from PipelineStage, docsRequired, blackboxRequired, testnetRequired, approvalRequired bool) PipelineStage {
-	nextAfterDocs := func() PipelineStage {
-		if testnetRequired {
-			return PipeTestnet
-		}
-		if approvalRequired {
-			return PipeApproval
-		}
-		return PipeProd
-	}
 	switch from {
-	case PipePrep:
-		return PipeDev
 	case PipeDev:
 		if blackboxRequired {
 			return PipeCI
 		}
 		return PipeAudit
-	case PipeCI:
-		return PipeAudit
 	case PipeAudit:
 		if docsRequired {
 			return PipeDocs
 		}
-		return nextAfterDocs()
+		return stageAfterDocs(testnetRequired, approvalRequired)
 	case PipeDocs:
-		return nextAfterDocs()
+		return stageAfterDocs(testnetRequired, approvalRequired)
 	case PipeTestnet:
-		if approvalRequired {
-			return PipeApproval
-		}
-		return PipeProd
-	case PipeApproval:
-		return PipeProd
-	case PipeProd:
-		return PipeRetro
-	case PipeRetro:
-		return PipeDone
-	default:
-		return ""
+		return stageBeforeProd(approvalRequired)
 	}
+	return fixedNextStage[from]
+}
+
+// fixedNextStage lists transitions that do not depend on the optional-stage toggles.
+var fixedNextStage = map[PipelineStage]PipelineStage{
+	PipePrep:     PipeDev,
+	PipeCI:       PipeAudit,
+	PipeApproval: PipeProd,
+	PipeProd:     PipeRetro,
+	PipeRetro:    PipeDone,
+}
+
+func stageAfterDocs(testnetRequired, approvalRequired bool) PipelineStage {
+	if testnetRequired {
+		return PipeTestnet
+	}
+	return stageBeforeProd(approvalRequired)
+}
+
+func stageBeforeProd(approvalRequired bool) PipelineStage {
+	if approvalRequired {
+		return PipeApproval
+	}
+	return PipeProd
+}
+
+// allowedBackwardStages lists stages a pipeline may return to. Retro and Prod may only
+// restart the cycle in Dev (explicit Master decision: new release cycle).
+var allowedBackwardStages = map[PipelineStage][]PipelineStage{
+	PipeCI:       {PipeDev},
+	PipeAudit:    {PipeDev, PipeCI},
+	PipeDocs:     {PipeDev, PipeAudit},
+	PipeTestnet:  {PipeDev, PipeCI, PipeAudit},
+	PipeApproval: {PipeDev, PipeAudit},
+	PipeProd:     {PipeDev},
+	PipeRetro:    {PipeDev},
 }
 
 // ValidatePipelineTransition enforces the strict delivery order after entering `dev`.
@@ -434,34 +446,9 @@ func ValidatePipelineTransition(from, to PipelineStage, docsRequired, blackboxRe
 	if to == NextForwardStage(from, docsRequired, blackboxRequired, testnetRequired, approvalRequired) {
 		return nil
 	}
-	switch from {
-	case PipeCI:
-		if to == PipeDev {
+	for _, allowed := range allowedBackwardStages[from] {
+		if to == allowed {
 			return nil
-		}
-	case PipeAudit:
-		if to == PipeDev || to == PipeCI {
-			return nil
-		}
-	case PipeDocs:
-		if to == PipeDev || to == PipeAudit {
-			return nil
-		}
-	case PipeTestnet:
-		if to == PipeDev || to == PipeCI || to == PipeAudit {
-			return nil
-		}
-	case PipeApproval:
-		if to == PipeDev || to == PipeAudit {
-			return nil
-		}
-	case PipeProd:
-		if to == PipeDev {
-			return nil
-		}
-	case PipeRetro:
-		if to == PipeDev {
-			return nil // explicit Master decision: complete component or start new release cycle
 		}
 	}
 	return fmt.Errorf("переход %q → %q запрещён регламентом конвейера", from, to)
@@ -630,29 +617,7 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 		p.ActiveTaskID = p.StageTasks[string(req.TargetStage)]
 	default:
 		p.GateStatus = GateOpen
-		existingTaskID := ""
-		if !req.ForceNewTask {
-			existingTaskID = b.findExistingStageTaskID(ctx, p, req.TargetStage)
-		}
-		if existingTaskID != "" {
-			// Reuse the existing stage task & session as-is without creating a new task or poking the agent.
-			taskID = existingTaskID
-			p.ActiveTaskID = existingTaskID
-			p.StageTasks[string(req.TargetStage)] = existingTaskID
-		} else {
-			if req.TargetStage == PipeAudit {
-				p.AuditRound++
-			}
-			p.ActiveTaskID = ""
-			if runAuto {
-				if tid, err := b.triggerStageAutomation(ctx, comp, p, req.TargetStage, req.ForceNewTask); err == nil && tid != "" {
-					taskID = tid
-					p.ActiveTaskID = tid
-					p.StageTasks[string(req.TargetStage)] = tid
-					p.GateStatus = GateRunning
-				}
-			}
-		}
+		taskID = b.enterAutomatedStage(ctx, comp, p, req, runAuto)
 	}
 
 	actor := strings.TrimSpace(req.Actor)
@@ -673,6 +638,35 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 		return nil, err
 	}
 	return p, nil
+}
+
+// enterAutomatedStage reuses the recorded stage task and session when one exists, otherwise
+// starts the stage agent. It returns the task ID bound to the stage ("" when none started).
+func (b *BlagoBridge) enterAutomatedStage(ctx context.Context, comp *Component, p *Pipeline, req TransitionPipelineRequest, runAuto bool) string {
+	stageKey := string(req.TargetStage)
+	if !req.ForceNewTask {
+		if existing := b.findExistingStageTaskID(ctx, p, req.TargetStage); existing != "" {
+			// Reuse the existing stage task & session as-is without creating a new task or poking the agent.
+			p.ActiveTaskID = existing
+			p.StageTasks[stageKey] = existing
+			return existing
+		}
+	}
+	if req.TargetStage == PipeAudit {
+		p.AuditRound++
+	}
+	p.ActiveTaskID = ""
+	if !runAuto {
+		return ""
+	}
+	tid, err := b.triggerStageAutomation(ctx, comp, p, req.TargetStage, req.ForceNewTask)
+	if err != nil || tid == "" {
+		return ""
+	}
+	p.ActiveTaskID = tid
+	p.StageTasks[stageKey] = tid
+	p.GateStatus = GateRunning
+	return tid
 }
 
 // RequestPipelineTransition lets an Orchestrator agent request Master approval to advance the pipeline.
@@ -791,6 +785,7 @@ func (b *BlagoBridge) AttachPipelinePR(ctx context.Context, componentID string, 
 
 // triggerStageAutomation automatically starts the stage-specific BLAGODEV agent on first stage entry
 // (or when explicitly forced). Subsequent entries reuse the existing stage task via findExistingStageTaskID.
+//nolint:cyclop // One switch builds the stage-specific prompt and agent role for each pipeline stage.
 func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Component, p *Pipeline, stage PipelineStage, forceNew bool) (string, error) {
 	deps := b.runtimeDeps()
 	if deps.TaskSvc == nil {
