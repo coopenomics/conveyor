@@ -445,6 +445,25 @@ func RegisterRoutes(router *gin.Engine, bridge *BlagoBridge) {
 		c.JSON(http.StatusOK, gin.H{"pipeline": p})
 	})
 
+	g.POST("/components/:id/pipeline/stage-prompt", func(c *gin.Context) {
+		id := c.Param("id")
+		var body struct {
+			Stage PipelineStage `json:"stage"`
+			Phase string        `json:"phase"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		p, err := bridge.SendStagePrompt(requestContextWithGinIdentity(c), id, body.Stage, body.Phase)
+		if errors.Is(err, ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "component not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"pipeline": p})
+	})
+
 	g.POST("/issues/:id/launch", func(c *gin.Context) {
 		id := c.Param("id")
 		var req LaunchIssueRequest

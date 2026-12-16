@@ -258,6 +258,7 @@ func (s *Service) acquireMessageCreateAdmission(
 
 // CreateMessage creates a new message on an agent session
 func (s *Service) CreateMessage(ctx context.Context, req *CreateMessageRequest) (*models.Message, error) {
+	s.applyMessageCreateHook(ctx, req)
 	if err := preparePlanCommentMessageRequest(req); err != nil {
 		return nil, err
 	}
@@ -723,6 +724,7 @@ func (s *Service) validateMessageReplay(
 // It includes retry logic to handle transient database errors and ensure
 // message chunks are not lost during streaming.
 func (s *Service) CreateMessageWithID(ctx context.Context, id string, req *CreateMessageRequest) (*models.Message, error) {
+	s.applyMessageCreateHook(ctx, req)
 	if err := preparePlanCommentMessageRequest(req); err != nil {
 		return nil, err
 	}

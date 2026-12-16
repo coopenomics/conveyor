@@ -10,7 +10,7 @@ import {
   IconHistory,
   IconPlayerPlay,
   IconPlus,
-  IconRefresh,
+  IconSend,
   IconShieldCheck,
   IconX,
 } from "@tabler/icons-react";
@@ -22,6 +22,7 @@ import {
   approvePipeline,
   attachPipelinePR,
   rejectPipeline,
+  sendStagePrompt,
   transitionPipeline,
   updatePipelineOptions,
 } from "./api";
@@ -43,53 +44,122 @@ const PREP_ITEMS: {
   key: "prep_prd" | "prep_arch" | "prep_ux" | "prep_epics";
   phase: "prd" | "arch" | "ux" | "epics";
   label: string;
+  short: string;
 }[] = [
-  { key: "prep_prd", phase: "prd", label: "PRD" },
-  { key: "prep_arch", phase: "arch", label: "Архитектура" },
-  { key: "prep_ux", phase: "ux", label: "UX-дизайн" },
-  { key: "prep_epics", phase: "epics", label: "Эпики" },
+  { key: "prep_prd", phase: "prd", label: "PRD", short: "PRD" },
+  { key: "prep_arch", phase: "arch", label: "Архитектура", short: "Арх." },
+  { key: "prep_ux", phase: "ux", label: "UX-дизайн", short: "UX" },
+  { key: "prep_epics", phase: "epics", label: "Эпики", short: "Эпики" },
+];
+
+// Every segment of the line is an optional stage with its own checkbox.
+// Prep items are segments too (no single "Проект." stage): their enabled
+// state lives in enabled_stages, their completion in prep_* statuses.
+const ALL_STAGE_KEYS: { key: string; label: string }[] = [
+  ...PREP_ITEMS.map((i) => ({ key: i.phase, label: i.label })),
+  { key: "dev", label: "Дев" },
+  { key: "ci", label: "Blackbox" },
+  { key: "audit", label: "Аудит" },
+  { key: "docs", label: "Документация" },
+  { key: "testnet", label: "Тестнет" },
+  { key: "approval", label: "Одобрение" },
+  { key: "prod", label: "Продакшн" },
+  { key: "retro", label: "Ретро" },
 ];
 
 export function stageLabel(stage: string): string {
   return PIPELINE_STEPS.find((s) => s.id === stage)?.label ?? stage;
 }
 
-function isStageSkipped(stage: PipelineStage, pipeline: ConveyorPipeline): boolean {
-  if (stage === "ci") return !(pipeline.blackbox_required ?? true);
-  if (stage === "docs") return !pipeline.docs_required;
-  if (stage === "testnet") return !(pipeline.testnet_required ?? true);
-  if (stage === "approval") return !(pipeline.approval_required ?? true);
-  return false;
+export function enabledStageSet(pipeline: ConveyorPipeline): Set<string> {
+  if (pipeline.enabled_stages && pipeline.enabled_stages.length > 0) {
+    return new Set(pipeline.enabled_stages);
+  }
+  const set = new Set(ALL_STAGE_KEYS.map((s) => s.key));
+  if (!(pipeline.blackbox_required ?? true)) set.delete("ci");
+  if (!pipeline.docs_required) set.delete("docs");
+  if (!(pipeline.testnet_required ?? true)) set.delete("testnet");
+  if (!(pipeline.approval_required ?? true)) set.delete("approval");
+  if (pipeline.audit_required === false) set.delete("audit");
+  if (pipeline.retro_required === false) set.delete("retro");
+  for (const item of PREP_ITEMS) {
+    if (pipeline[item.key] === "disabled") set.delete(item.phase);
+  }
+  return set;
 }
 
+function isStageSkipped(stage: PipelineStage, pipeline: ConveyorPipeline): boolean {
+  if (stage === "prep" || stage === "done") return false;
+  return !enabledStageSet(pipeline).has(stage);
+}
+
+const MAIN_ORDER: PipelineStage[] = [
+  "prep",
+  "dev",
+  "ci",
+  "audit",
+  "docs",
+  "testnet",
+  "approval",
+  "prod",
+  "retro",
+  "done",
+];
+
 function nextForwardStage(from: PipelineStage, pipeline: ConveyorPipeline): PipelineStage {
-  const afterDocs = (): PipelineStage => {
-    if (pipeline.testnet_required ?? true) return "testnet";
-    if (pipeline.approval_required ?? true) return "approval";
-    return "prod";
-  };
-  switch (from) {
-    case "prep":
-      return "dev";
-    case "dev":
-      return (pipeline.blackbox_required ?? true) ? "ci" : "audit";
-    case "ci":
-      return "audit";
-    case "audit":
-      return pipeline.docs_required ? "docs" : afterDocs();
-    case "docs":
-      return afterDocs();
-    case "testnet":
-      return (pipeline.approval_required ?? true) ? "approval" : "prod";
-    case "approval":
-      return "prod";
-    case "prod":
-      return "retro";
-    case "retro":
-      return "done";
-    default:
-      return "done";
+  const enabled = enabledStageSet(pipeline);
+  const idx = MAIN_ORDER.indexOf(from);
+  for (let i = idx + 1; i < MAIN_ORDER.length; i++) {
+    const st = MAIN_ORDER[i];
+    if (st === "done" || enabled.has(st)) return st;
   }
+  return "done";
+}
+
+type LineSegment = {
+  id: string;
+  short: string;
+  state: "done" | "current" | "todo" | "off";
+  title: string;
+};
+
+function lineSegments(pipeline: ConveyorPipeline): LineSegment[] {
+  const enabled = enabledStageSet(pipeline);
+  const segs: LineSegment[] = [];
+  const stageIdx = MAIN_ORDER.indexOf(pipeline.stage);
+  let prepCurrentAssigned = false;
+  for (const item of PREP_ITEMS) {
+    const isEnabled = enabled.has(item.phase) && pipeline[item.key] !== "disabled";
+    const done = pipeline[item.key] === "done";
+    let state: LineSegment["state"] = "todo";
+    if (!isEnabled) state = "off";
+    else if (done) state = "done";
+    else if (pipeline.stage === "prep" && !prepCurrentAssigned) {
+      state = "current";
+      prepCurrentAssigned = true;
+    }
+    segs.push({ id: item.phase, short: item.short, state, title: item.label });
+  }
+  for (const st of PIPELINE_STEPS) {
+    if (st.id === "prep") continue;
+    const idx = MAIN_ORDER.indexOf(st.id);
+    const isEnabled = st.id === "done" || enabled.has(st.id);
+    let state: LineSegment["state"] = "todo";
+    if (!isEnabled) state = "off";
+    else if (idx === stageIdx) state = "current";
+    else if (idx < stageIdx) state = "done";
+    if (st.id === "audit" && pipeline.audit_round > 0 && state !== "off") {
+      segs.push({
+        id: st.id,
+        short: st.short,
+        state,
+        title: `${st.label} #${pipeline.audit_round}`,
+      });
+    } else {
+      segs.push({ id: st.id, short: st.short, state, title: st.label });
+    }
+  }
+  return segs;
 }
 
 /** Compact visual progress bar with green fill and stage ticks (reusable in Dashboard cards). */
@@ -159,22 +229,34 @@ export function PipelineBar({
   const [prUrl, setPrUrl] = useState("");
   const [prKind, setPrKind] = useState<"release" | "fix">("release");
 
-  const currentIdx = Math.max(
-    0,
-    PIPELINE_STEPS.findIndex((s) => s.id === pipeline.stage),
-  );
-  const pct = Math.round((currentIdx / (PIPELINE_STEPS.length - 1)) * 100);
-  const nextStageAfterDev = nextForwardStage("dev", pipeline);
-  const nextStageAfterAudit = nextForwardStage("audit", pipeline);
-  const nextStageAfterDocs = nextForwardStage("docs", pipeline);
-  const nextStageAfterTestnet = nextForwardStage("testnet", pipeline);
-  const prepDoneCount = PREP_ITEMS.filter((i) => pipeline[i.key] === "done").length;
+  const segments = lineSegments(pipeline);
+  const enabled = enabledStageSet(pipeline);
+  const enabledCount = ALL_STAGE_KEYS.filter((st) => enabled.has(st.key)).length;
+  const nextStage = nextForwardStage(pipeline.stage, pipeline);
+  const projectChatId = pipeline.orchestrator_task_id || pipeline.active_task_id || "";
 
   const toggleDrawer = (name: "prep" | "prs" | "history" | "reject") => {
     setOpenDrawer((cur) => (cur === name ? "none" : name));
   };
 
-  const handleTogglePrep = async (key: "prep_prd" | "prep_arch" | "prep_ux" | "prep_epics") => {
+  const handleToggleStage = async (key: string) => {
+    const next = new Set(enabled);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setBusy(true);
+    try {
+      const res = await updatePipelineOptions(pipeline.component_blago_id, {
+        enabled_stages: ALL_STAGE_KEYS.map((st) => st.key).filter((k) => next.has(k)),
+      });
+      onUpdated(res.pipeline);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Не удалось обновить этапы конвейера");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTogglePrepDone = async (key: "prep_prd" | "prep_arch" | "prep_ux" | "prep_epics") => {
     setBusy(true);
     try {
       const nextVal = pipeline[key] === "done" ? "none" : "done";
@@ -187,75 +269,28 @@ export function PipelineBar({
     }
   };
 
-  const handleToggleDocs = async () => {
+  const handleSendStagePrompt = async () => {
     setBusy(true);
     try {
-      const res = await updatePipelineOptions(pipeline.component_blago_id, {
-        docs_required: !pipeline.docs_required,
-      });
+      const res = await sendStagePrompt(pipeline.component_blago_id, {});
       onUpdated(res.pipeline);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Не удалось обновить настройку документации");
+      onError(err instanceof Error ? err.message : "Не удалось отправить промпт этапа");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleToggleBlackbox = async () => {
+  const handleTransition = async (target: PipelineStage, note = "") => {
     setBusy(true);
     try {
-      const res = await updatePipelineOptions(pipeline.component_blago_id, {
-        blackbox_required: !(pipeline.blackbox_required ?? true),
-      });
-      onUpdated(res.pipeline);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Не удалось обновить настройку Blackbox CI");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleToggleTestnet = async () => {
-    setBusy(true);
-    try {
-      const res = await updatePipelineOptions(pipeline.component_blago_id, {
-        testnet_required: !(pipeline.testnet_required ?? true),
-      });
-      onUpdated(res.pipeline);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Не удалось обновить настройку Тестнета");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleToggleApproval = async () => {
-    setBusy(true);
-    try {
-      const res = await updatePipelineOptions(pipeline.component_blago_id, {
-        approval_required: !(pipeline.approval_required ?? true),
-      });
-      onUpdated(res.pipeline);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Не удалось обновить настройку Одобрения");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleTransition = async (
-    target: PipelineStage,
-    runAutomation = true,
-    note = "",
-    forceNewTask = false,
-  ) => {
-    setBusy(true);
-    try {
+      // Manual Master move: stage only, no agent switch and no message.
+      // run_automation stays false; the agent learns the stage from the
+      // first-message prefix (or the «Промпт этапа» button on demand).
       const res = await transitionPipeline(pipeline.component_blago_id, {
         target_stage: target,
-        run_automation: runAutomation,
+        run_automation: false,
         note,
-        force_new_task: forceNewTask,
       });
       onUpdated(res.pipeline);
     } catch (err) {
@@ -316,58 +351,76 @@ export function PipelineBar({
     <div className="w-full border-b border-border bg-card/40 px-5 py-3">
       {/* Main single-row progress bar + compact tools + primary CTA */}
       <div className="flex flex-wrap items-center gap-4">
-        {/* Clean horizontal track with green fill & ticks */}
+        {/* Stage line: every segment is a stage; click a main stage to move
+            there manually (same agent session, nothing is sent). */}
         <div className="min-w-[320px] flex-1">
-          <div className="relative flex items-center">
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  pipeline.gate_status === "waiting_approval" ? "bg-amber-500" : "bg-emerald-500"
-                }`}
-                style={{ width: `${Math.max(pct, 4)}%` }}
-              />
-            </div>
+          <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                pipeline.gate_status === "waiting_approval" ? "bg-amber-500" : "bg-emerald-500"
+              }`}
+              style={{
+                width: `${Math.max(
+                  Math.round(
+                    (segments.filter((sg) => sg.state === "done").length /
+                      Math.max(1, segments.length - 1)) *
+                      100,
+                  ),
+                  4,
+                )}%`,
+              }}
+            />
           </div>
-          <div className="mt-1.5 flex items-center justify-between gap-1">
-            {PIPELINE_STEPS.map((st, idx) => {
-              const isSkipped = isStageSkipped(st.id, pipeline);
-              const isCurrent = idx === currentIdx;
-              const isPassed = idx < currentIdx && !isSkipped;
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1">
+            {segments.map((sg) => {
+              const isMain = MAIN_ORDER.includes(sg.id as PipelineStage);
+              const clickable = isMain && sg.state !== "current" && sg.id !== pipeline.stage;
               return (
-                <div
-                  key={st.id}
+                <button
+                  key={sg.id}
+                  type="button"
+                  disabled={busy || !clickable}
+                  onClick={() =>
+                    clickable &&
+                    void handleTransition(
+                      sg.id as PipelineStage,
+                      `Этап «${sg.title}» выбран Мастером`,
+                    )
+                  }
+                  title={
+                    clickable
+                      ? `Перейти на этап «${sg.title}» (агент и сессия не меняются)`
+                      : sg.title
+                  }
                   className={`flex items-center gap-1 text-[11px] ${
-                    isSkipped
+                    clickable ? "cursor-pointer hover:text-foreground" : "cursor-default"
+                  } ${
+                    sg.state === "off"
                       ? "text-muted-foreground/40 line-through"
-                      : isCurrent
+                      : sg.state === "current"
                         ? pipeline.gate_status === "waiting_approval"
                           ? "font-semibold text-amber-500"
                           : "font-semibold text-primary"
-                        : isPassed
+                        : sg.state === "done"
                           ? "text-emerald-600 dark:text-emerald-400"
                           : "text-muted-foreground"
                   }`}
                 >
                   <span
                     className={`inline-block h-1.5 w-1.5 rounded-full ${
-                      isSkipped
+                      sg.state === "off"
                         ? "bg-muted-foreground/30"
-                        : isCurrent
+                        : sg.state === "current"
                           ? pipeline.gate_status === "waiting_approval"
                             ? "bg-amber-500"
                             : "bg-primary"
-                          : isPassed
+                          : sg.state === "done"
                             ? "bg-emerald-500"
                             : "bg-border"
                     }`}
                   />
-                  <span className="truncate">
-                    {st.short}
-                    {st.id === "audit" && pipeline.audit_round > 0
-                      ? ` #${pipeline.audit_round}`
-                      : ""}
-                  </span>
-                </div>
+                  <span className="truncate">{sg.short}</span>
+                </button>
               );
             })}
           </div>
@@ -383,10 +436,12 @@ export function PipelineBar({
                 ? "border-primary bg-primary/10 text-primary"
                 : "border-border bg-background text-muted-foreground hover:text-foreground"
             }`}
-            title="Галочки проектирования и документации"
+            title="Галочки включённых этапов конвейера (все этапы опциональны)"
           >
             <IconChecklist className="h-3.5 w-3.5" />
-            <span>Этапы ({prepDoneCount}/4)</span>
+            <span>
+              Этапы ({enabledCount}/{ALL_STAGE_KEYS.length})
+            </span>
           </button>
 
           <button
@@ -416,19 +471,31 @@ export function PipelineBar({
             <IconHistory className="h-3.5 w-3.5" />
           </button>
 
-          {pipeline.active_task_id && (
-            <button
-              type="button"
-              onClick={() =>
-                onOpenAgentTask
-                  ? onOpenAgentTask(pipeline.active_task_id)
-                  : router.push(linkToTask(pipeline.active_task_id))
-              }
-              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-500 hover:bg-emerald-500/20"
-            >
-              <IconExternalLink className="h-3.5 w-3.5" />
-              <span>Чат этапа</span>
-            </button>
+          {projectChatId && (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSendStagePrompt()}
+                title="Отправить агенту проекта промпт текущего этапа в ту же сессию"
+                className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
+              >
+                <IconSend className="h-3.5 w-3.5" />
+                <span>Промпт этапа</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenAgentTask
+                    ? onOpenAgentTask(projectChatId)
+                    : router.push(linkToTask(projectChatId))
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-500 hover:bg-emerald-500/20"
+              >
+                <IconExternalLink className="h-3.5 w-3.5" />
+                <span>Чат проекта</span>
+              </button>
+            </>
           )}
 
           {/* Primary stage transition action */}
@@ -455,206 +522,44 @@ export function PipelineBar({
             </>
           )}
 
-          {pipeline.stage === "prep" && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleTransition("dev", false, "Вход в Производство")}
-              className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-            >
-              <IconArrowRight className="h-3.5 w-3.5" />
-              <span>В Производство</span>
-            </button>
-          )}
-
-          {pipeline.stage === "dev" && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void handleTransition(
-                  nextStageAfterDev,
-                  true,
-                  nextStageAfterDev === "ci" ? "Отправлено на Blackbox" : "Отправлено на аудит",
-                )
-              }
-              className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-            >
-              <IconArrowRight className="h-3.5 w-3.5" />
-              <span>{nextStageAfterDev === "ci" ? "На Blackbox" : "На Аудит"}</span>
-            </button>
-          )}
-
-          {pipeline.stage === "ci" && (
+          {pipeline.stage !== "done" && pipeline.gate_status !== "waiting_approval" && (
             <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleTransition("ci", true, "Повторный запуск Blackbox", true)}
-                title="Перезапустить этап Blackbox (новая сессия)"
-                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-              >
-                <IconRefresh className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleTransition("dev", false, "Возврат с Blackbox в Дев")}
-                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-              >
-                <IconArrowBackUp className="h-3.5 w-3.5" />
-                <span>В Дев</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void handleTransition("audit", true, "Blackbox зелёный: передано на аудит")
-                }
-                className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-              >
-                <IconArrowRight className="h-3.5 w-3.5" />
-                <span>На Аудит</span>
-              </button>
-            </>
-          )}
-
-          {pipeline.stage === "audit" && (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleTransition("audit", true, "Повторный аудит", true)}
-                title="Запустить новый раунд аудита (новая сессия)"
-                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-              >
-                <IconRefresh className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleTransition("dev", false, "Возврат на правки")}
-                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-              >
-                <IconArrowBackUp className="h-3.5 w-3.5" />
-                <span>В Дев</span>
-              </button>
+              {pipeline.stage !== "prep" && pipeline.stage !== "dev" && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleTransition("dev", "Возврат в Дев Мастером")}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+                >
+                  <IconArrowBackUp className="h-3.5 w-3.5" />
+                  <span>В Дев</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busy}
                 onClick={() =>
                   void handleTransition(
-                    nextStageAfterAudit,
-                    nextStageAfterAudit !== "approval",
-                    "Аудит пройден",
+                    nextStage,
+                    nextStage === "done"
+                      ? "Компонент завершён"
+                      : `Переход на этап «${stageLabel(nextStage)}»`,
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-              >
-                <IconArrowRight className="h-3.5 w-3.5" />
-                <span>{stageLabel(nextStageAfterAudit)}</span>
-              </button>
-            </>
-          )}
-
-          {pipeline.stage === "docs" && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void handleTransition(
-                  nextStageAfterDocs,
-                  nextStageAfterDocs !== "approval",
-                  "Документация готова",
-                )
-              }
-              className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-            >
-              <IconArrowRight className="h-3.5 w-3.5" />
-              <span>{stageLabel(nextStageAfterDocs)}</span>
-            </button>
-          )}
-
-          {pipeline.stage === "testnet" && pipeline.gate_status !== "waiting_approval" && (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleTransition("dev", false, "Возврат с тестнета")}
-                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-              >
-                <IconArrowBackUp className="h-3.5 w-3.5" />
-                <span>В Дев</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void handleTransition(
-                    nextStageAfterTestnet,
-                    nextStageAfterTestnet !== "approval",
-                    nextStageAfterTestnet === "approval"
-                      ? "Тестнет пройден, ждёт одобрения на Прод"
-                      : "Тестнет пройден: выкладка в Продакшн",
-                  )
-                }
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 ${
-                  nextStageAfterTestnet === "approval"
-                    ? "bg-amber-600"
-                    : "bg-primary text-primary-foreground"
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium hover:opacity-90 disabled:opacity-50 ${
+                  nextStage === "approval"
+                    ? "bg-amber-600 text-white"
+                    : nextStage === "done"
+                      ? "bg-emerald-600 text-white"
+                      : "bg-primary text-primary-foreground"
                 }`}
               >
-                {nextStageAfterTestnet === "approval" ? (
+                {nextStage === "approval" ? (
                   <IconShieldCheck className="h-3.5 w-3.5" />
                 ) : (
                   <IconArrowRight className="h-3.5 w-3.5" />
                 )}
-                <span>
-                  {nextStageAfterTestnet === "approval"
-                    ? "На одобрение"
-                    : stageLabel(nextStageAfterTestnet)}
-                </span>
-              </button>
-            </>
-          )}
-
-          {pipeline.stage === "prod" && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void handleTransition("retro", false, "Релиз выкачен в Продакшн: передано на Ретро")
-              }
-              className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-            >
-              <IconArrowRight className="h-3.5 w-3.5" />
-              <span>На Ретро</span>
-            </button>
-          )}
-
-          {pipeline.stage === "retro" && pipeline.gate_status !== "waiting_approval" && (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void handleTransition("dev", false, "Новый релиз / доработка после Ретро")
-                }
-                className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50"
-              >
-                <IconArrowBackUp className="h-3.5 w-3.5" />
-                <span>Новый релиз (в Дев)</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void handleTransition("done", false, "Компонент завершён и готов к приёмке")
-                }
-                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-              >
-                <IconCheck className="h-3.5 w-3.5" />
-                <span>Завершить компонент</span>
+                <span>{nextStage === "done" ? "Завершить компонент" : stageLabel(nextStage)}</span>
               </button>
             </>
           )}
@@ -676,93 +581,60 @@ export function PipelineBar({
         </div>
       )}
 
-      {/* Expandable drawer: Prep checkboxes & docs option */}
+      {/* Expandable drawer: unified optional-stage checkboxes for the whole line */}
       {openDrawer === "prep" && (
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-background px-3 py-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-muted-foreground">Проектирование:</span>
-            {PREP_ITEMS.map((item) => {
-              const done = pipeline[item.key] === "done";
+        <div className="mt-2.5 rounded-md border border-border bg-background px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span className="text-muted-foreground">
+              Этапы конвейера ({enabledCount}/{ALL_STAGE_KEYS.length} включены; выключенные
+              пропускаются):
+            </span>
+            {ALL_STAGE_KEYS.map((st) => {
+              const prepItem = PREP_ITEMS.find((i) => i.phase === st.key);
+              const done = prepItem ? pipeline[prepItem.key] === "done" : false;
               return (
-                <div
-                  key={item.key}
-                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 ${
-                    done
-                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-500"
-                      : "border-border"
-                  }`}
-                >
-                  <label className="flex cursor-pointer items-center gap-1.5">
+                <span key={st.key} className="inline-flex items-center gap-1">
+                  <label
+                    className="flex cursor-pointer items-center gap-1.5"
+                    title={`Включить этап «${st.label}» в процесс`}
+                  >
                     <input
                       type="checkbox"
-                      checked={done}
+                      checked={enabled.has(st.key)}
                       disabled={busy}
-                      onChange={() => void handleTogglePrep(item.key)}
+                      onChange={() => void handleToggleStage(st.key)}
                     />
-                    <span>{item.label}</span>
+                    <span>{st.label}</span>
                   </label>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onRunPrepPhase(item.phase)}
-                    title={`Запустить ${item.label}`}
-                    className="rounded p-0.5 text-muted-foreground hover:text-primary"
-                  >
-                    <IconPlayerPlay className="h-3 w-3" />
-                  </button>
-                </div>
+                  {prepItem && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleTogglePrepDone(prepItem.key)}
+                        title={done ? "Снять отметку готовности" : "Отметить этап готовым"}
+                        className={`rounded border px-1 text-[10px] leading-4 ${
+                          done
+                            ? "border-emerald-500/60 text-emerald-500"
+                            : "border-border text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        <IconCheck className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onRunPrepPhase(prepItem.phase)}
+                        title={`Отправить агенту проекта промпт фазы «${prepItem.label}» (та же сессия)`}
+                        className="rounded p-0.5 text-muted-foreground hover:text-primary"
+                      >
+                        <IconPlayerPlay className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                </span>
               );
             })}
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <label
-              className="flex cursor-pointer items-center gap-1.5"
-              title="Включить отдельный этап внешнего Blackbox workflow после Дев"
-            >
-              <input
-                type="checkbox"
-                checked={pipeline.blackbox_required ?? true}
-                disabled={busy}
-                onChange={() => void handleToggleBlackbox()}
-              />
-              <span>Blackbox</span>
-            </label>
-            <label
-              className="flex cursor-pointer items-center gap-1.5"
-              title="Включить этап Документация после Аудита"
-            >
-              <input
-                type="checkbox"
-                checked={pipeline.docs_required}
-                disabled={busy}
-                onChange={() => void handleToggleDocs()}
-              />
-              <span>Документация</span>
-            </label>
-            <label
-              className="flex cursor-pointer items-center gap-1.5"
-              title="Включить этап выкладки на Тестнет"
-            >
-              <input
-                type="checkbox"
-                checked={pipeline.testnet_required ?? true}
-                disabled={busy}
-                onChange={() => void handleToggleTestnet()}
-              />
-              <span>Тестнет</span>
-            </label>
-            <label
-              className="flex cursor-pointer items-center gap-1.5"
-              title="Требовать ручное одобрение Мастера перед выкладкой в Продакшн"
-            >
-              <input
-                type="checkbox"
-                checked={pipeline.approval_required ?? true}
-                disabled={busy}
-                onChange={() => void handleToggleApproval()}
-              />
-              <span>Одобрение</span>
-            </label>
             <button
               type="button"
               onClick={() => setOpenDrawer("none")}

@@ -337,7 +337,7 @@ func TestExtractSearchSnippetUTF8(t *testing.T) {
 	require.Contains(t, snippet, "КлючевойМаркер")
 }
 
-func TestPipelineReusesExistingStageTaskAndClearsDevActiveTask(t *testing.T) {
+func TestPipelineSingleProjectAgentAcrossStages(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
 	store, err := NewStore(db, db)
@@ -355,8 +355,9 @@ func TestPipelineReusesExistingStageTaskAndClearsDevActiveTask(t *testing.T) {
 	p.Stage = PipeDev
 	p.BlackboxRequired = false
 	p.AuditRound = 2
-	// Simulate legacy pipeline state before stage_tasks_json existed:
-	// stale active_task_id on dev + multiple historical audit tasks.
+	// Legacy state: stale active task + historical per-stage audit tasks.
+	// New model: one project-agent (orchestrator) task for the whole process.
+	p.OrchestratorTaskID = "project-agent-task"
 	p.ActiveTaskID = "stale-ci-task"
 	p.StageTasks = map[string]string{}
 	p.History = []PipelineHistoryEntry{
@@ -366,51 +367,59 @@ func TestPipelineReusesExistingStageTaskAndClearsDevActiveTask(t *testing.T) {
 	p.PRs = []PipelinePR{{URL: "https://github.com/coopenomics/conveyor/pull/1", Kind: "release"}}
 	require.NoError(t, store.SavePipeline(ctx, p))
 
-	// Hydrating on dev must backfill latest stage task and NOT expose stale active_task_id.
+	// Hydrating always surfaces the single project agent as the active chat.
 	reloaded, err := store.GetOrCreateComponentPipeline(ctx, comp)
 	require.NoError(t, err)
-	require.Equal(t, "", reloaded.ActiveTaskID)
+	require.Equal(t, "project-agent-task", reloaded.ActiveTaskID)
 	require.Equal(t, "audit-task-latest", reloaded.StageTasks["audit"])
 
-	// Transitioning dev -> audit must reuse audit-task-latest without incrementing AuditRound or creating a new task.
+	// Manual Master move dev -> audit: same agent, no new task, context marked
+	// dirty for the first-message prefix, audit round increments on entry.
 	afterAudit, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
 		TargetStage: PipeAudit,
 		Note:        "Открыть аудит",
 	})
 	require.NoError(t, err)
 	require.Equal(t, PipeAudit, afterAudit.Stage)
-	require.Equal(t, "audit-task-latest", afterAudit.ActiveTaskID)
-	require.Equal(t, "audit-task-latest", afterAudit.StageTasks["audit"])
-	require.Equal(t, 2, afterAudit.AuditRound)
+	require.Equal(t, "project-agent-task", afterAudit.ActiveTaskID)
+	require.Equal(t, 3, afterAudit.AuditRound)
 	require.Equal(t, GateOpen, afterAudit.GateStatus)
+	require.True(t, afterAudit.StageContextDirty)
 
-	// Returning audit -> dev must clear ActiveTaskID while preserving StageTasks["audit"].
+	// First-message hook names the stage exactly once, then clears the flag.
+	prefix := bridge.conveyorStageContextPrefix(ctx, "project-agent-task", "")
+	require.Contains(t, prefix, "Аудит")
+	require.Contains(t, prefix, "Открыть аудит")
+	require.Equal(t, "", bridge.conveyorStageContextPrefix(ctx, "project-agent-task", ""))
+
+	// Returning audit -> dev keeps the same session and agent.
 	afterDev, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
 		TargetStage: PipeDev,
 		Note:        "Возврат в Дев",
 	})
 	require.NoError(t, err)
 	require.Equal(t, PipeDev, afterDev.Stage)
-	require.Equal(t, "", afterDev.ActiveTaskID)
-	require.Equal(t, "audit-task-latest", afterDev.StageTasks["audit"])
+	require.Equal(t, "project-agent-task", afterDev.ActiveTaskID)
+	require.True(t, afterDev.StageContextDirty)
 
-	// Re-entering audit again still reuses audit-task-latest.
-	afterAudit2, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
+	// Automatic move (approved flow) delivers into the same session and clears dirty.
+	reenter, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
 		TargetStage: PipeAudit,
 		Note:        "Повторный вход в аудит",
 	})
 	require.NoError(t, err)
-	require.Equal(t, "audit-task-latest", afterAudit2.ActiveTaskID)
-	require.Equal(t, 2, afterAudit2.AuditRound)
-
-	// Explicit ForceNewTask increments AuditRound instead of reusing.
-	afterForced, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
-		TargetStage:  PipeAudit,
-		ForceNewTask: true,
-		Note:         "Новый раунд аудита",
+	require.Equal(t, 4, reenter.AuditRound)
+	trueAuto := true
+	afterDocs, err := bridge.TransitionComponentPipeline(ctx, "79", TransitionPipelineRequest{
+		TargetStage:   PipeDocs,
+		Actor:         "master:approved",
+		RunAutomation: &trueAuto,
+		Note:          "Аудит пройден",
 	})
 	require.NoError(t, err)
-	require.Equal(t, 3, afterForced.AuditRound)
+	require.Equal(t, PipeDocs, afterDocs.Stage)
+	require.Equal(t, "project-agent-task", afterDocs.ActiveTaskID)
+	require.False(t, afterDocs.StageContextDirty)
 }
 
 func TestPipelineOptionalTestnetAndApprovalStages(t *testing.T) {
