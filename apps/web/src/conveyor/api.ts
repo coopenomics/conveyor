@@ -193,6 +193,11 @@ export interface ConveyorPipeline {
   blackbox_required?: boolean;
   testnet_required?: boolean;
   approval_required?: boolean;
+  audit_required?: boolean;
+  retro_required?: boolean;
+  enabled_stages?: string[];
+  orchestrator_task_id?: string;
+  stage_context_dirty?: boolean;
   audit_round: number;
   pending_target_stage: string;
   pending_summary: string;
@@ -481,6 +486,9 @@ export function updatePipelineOptions(
     blackbox_required?: boolean;
     testnet_required?: boolean;
     approval_required?: boolean;
+    audit_required?: boolean;
+    retro_required?: boolean;
+    enabled_stages?: string[];
   },
 ) {
   return patchJson<{ pipeline: ConveyorPipeline }>(
@@ -500,6 +508,16 @@ export function transitionPipeline(
 ) {
   return postJson<{ pipeline: ConveyorPipeline }>(
     `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/pipeline/transition`,
+    payload,
+  );
+}
+
+export function sendStagePrompt(
+  componentId: string,
+  payload: { stage?: PipelineStage; phase?: string } = {},
+) {
+  return postJson<{ pipeline: ConveyorPipeline }>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/pipeline/stage-prompt`,
     payload,
   );
 }

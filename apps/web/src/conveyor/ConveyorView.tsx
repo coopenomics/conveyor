@@ -43,9 +43,9 @@ import {
   getConveyorStatus,
   getProjectChat,
   getProjectMeetings,
-  launchBMADPhase,
   launchBlagoIssue,
   launchComponentOrchestrator,
+  sendStagePrompt,
   listConveyorProjects,
   listDashboardPipelines,
   publishConveyorArtifact,
@@ -122,7 +122,6 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
   const [launching, setLaunching] = useState(false);
 
   // Orchestrator & component agents chat state
-  const [orchProfileId, setOrchProfileId] = useState("");
   const [orchBusy, setOrchBusy] = useState(false);
   const [savingRepos, setSavingRepos] = useState(false);
   const [showReposModal, setShowReposModal] = useState(false);
@@ -175,9 +174,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
           return profiles.find((p) => p.model.toLowerCase().includes("gemini")) ?? profiles[0];
         };
         const devProfile = findProfile("разработчик", "dev");
-        const orchProfile = findProfile("оркестратор", "аналитик", "prd");
         if (devProfile && !launchProfileId) setLaunchProfileId(devProfile.id);
-        if (orchProfile && !orchProfileId) setOrchProfileId(orchProfile.id);
       }
       const sortedProjects = (pr.projects ?? []).map((p) => ({
         ...p,
@@ -422,7 +419,6 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
     setErrorMsg(null);
     try {
       const res = await launchComponentOrchestrator(detail.component.blago_id, {
-        agent_profile_id: orchProfileId || undefined,
         workflow_id: launchWorkflowId || undefined,
       });
       setDetail((prev) =>
@@ -436,40 +432,26 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
       setActiveAgentTaskId(res.task_id);
       setActiveTab("orchestrator");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить Агента-оркестратора");
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить агента проекта");
     } finally {
       setOrchBusy(false);
     }
   };
 
+  // Prep/BMAD phases run in the single project-agent session: send the phase
+  // prompt there instead of launching a separate phase agent/task.
   const handleLaunchBMAD = async (phase: "prd" | "arch" | "ux" | "epics" | "audit" | "docs") => {
     if (!detail) return;
     setOrchBusy(true);
     setErrorMsg(null);
     try {
-      let profileId = orchProfileId || undefined;
-      if (catalog?.agent_profiles) {
-        if (phase === "audit") {
-          const auditor = catalog.agent_profiles.find((p) =>
-            p.name.toLowerCase().includes("аудитор"),
-          );
-          if (auditor) profileId = auditor.id;
-        } else {
-          const analyst = catalog.agent_profiles.find((p) => {
-            const name = p.name.toLowerCase();
-            return name.includes("аналитик") || name.includes("prd");
-          });
-          if (analyst) profileId = analyst.id;
-        }
-      }
-      const res = await launchBMADPhase(detail.component.blago_id, {
-        phase,
-        agent_profile_id: profileId,
-        workflow_id: launchWorkflowId || undefined,
-      });
-      router.push(res.url);
+      const res = await sendStagePrompt(detail.component.blago_id, { phase });
+      setDetail((prev) => (prev ? { ...prev, pipeline: res.pipeline } : prev));
+      setActiveTab("orchestrator");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить фазу BMAD");
+      setErrorMsg(
+        err instanceof Error ? err.message : "Не удалось отправить промпт фазы агенту проекта",
+      );
     } finally {
       setOrchBusy(false);
     }
@@ -885,7 +867,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
               <div className="mt-2.5 flex flex-wrap gap-1">
                 {(
                   [
-                    { id: "orchestrator", label: "Агенты конвейера", icon: IconRobot },
+                    { id: "orchestrator", label: "Агент проекта", icon: IconRobot },
                     {
                       id: "releases",
                       label: `Релизы и Задачи (${detail.issues.length})`,
@@ -1550,34 +1532,13 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
 
               {activeTab === "orchestrator" &&
                 (() => {
-                  const agentTabs: { id: string; label: string; role: string }[] = [];
-                  if (detail.component.coordinator_id) {
-                    agentTabs.push({
-                      id: detail.component.coordinator_id,
-                      label: "Оркестратор",
-                      role: "Координатор компонента",
-                    });
-                  }
-                  if (
-                    detail.pipeline?.active_task_id &&
-                    detail.pipeline.active_task_id !== detail.component.coordinator_id
-                  ) {
-                    agentTabs.push({
-                      id: detail.pipeline.active_task_id,
-                      label: `Агент: ${stageLabel(detail.pipeline.stage)}`,
-                      role: "Текущий этап",
-                    });
-                  }
-                  for (const [issueId, lt] of Object.entries(detail.linked_tasks ?? {})) {
-                    if (!agentTabs.some((t) => t.id === lt.task_id)) {
-                      agentTabs.push({
-                        id: lt.task_id,
-                        label: issueId,
-                        role: lt.title,
-                      });
-                    }
-                  }
-                  const currentChatId = activeAgentTaskId || agentTabs[0]?.id || "";
+                  // One agent for the whole component process: the chat is always
+                  // the single project-agent session, whatever the current stage.
+                  const currentChatId =
+                    detail.pipeline?.orchestrator_task_id ||
+                    detail.component.coordinator_id ||
+                    activeAgentTaskId ||
+                    "";
 
                   if (!currentChatId) {
                     return (
@@ -1588,30 +1549,15 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                           </div>
                           <div>
                             <h2 className="text-sm font-semibold">
-                              Агент-оркестратор компонента #{detail.component.blago_id}
+                              Агент проекта #{detail.component.blago_id}
                             </h2>
                             <p className="mt-1 text-xs text-muted-foreground">
-                              Полноценный чат с оркестратором откроется прямо здесь. Он видит этап
-                              конвейера, артефакты, чаты и управляет задачами компонента через MCP
+                              Один агент ведёт весь процесс компонента в этой единственной
+                              сессии: этапы конвейера не переключают агента и не создают новых
+                              задач — агент видит этап, артефакты и чаты проекта через MCP
                               `/mcp/blago`.
                             </p>
                           </div>
-                          {catalog && catalog.agent_profiles.length > 0 && (
-                            <div className="flex w-full items-center gap-2 text-xs">
-                              <label className="shrink-0 text-muted-foreground">Профиль:</label>
-                              <select
-                                value={orchProfileId}
-                                onChange={(e) => setOrchProfileId(e.target.value)}
-                                className="flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
-                              >
-                                {catalog.agent_profiles.map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name} {p.model ? `(${p.model})` : ""}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          )}
                           <button
                             type="button"
                             disabled={orchBusy}
@@ -1619,11 +1565,7 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                           >
                             <IconRobot className="h-4 w-4" />
-                            <span>
-                              {orchBusy
-                                ? "Запуск Оркестратора..."
-                                : "Запустить Агента-оркестратора"}
-                            </span>
+                            <span>{orchBusy ? "Запуск агента..." : "Запустить агента"}</span>
                           </button>
                         </div>
                       </div>
@@ -1631,47 +1573,8 @@ export function ConveyorView({ componentId }: { componentId?: string }) {
                   }
 
                   return (
-                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                      {/* Agent switcher bar */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-4 py-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {agentTabs.map((ag) => {
-                            const isCurrent = ag.id === currentChatId;
-                            return (
-                              <button
-                                key={ag.id}
-                                type="button"
-                                onClick={() => setActiveAgentTaskId(ag.id)}
-                                title={ag.role}
-                                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                                  isCurrent
-                                    ? "border-primary bg-primary/15 font-medium text-primary"
-                                    : "border-border bg-background text-muted-foreground hover:text-foreground"
-                                }`}
-                              >
-                                <IconRobot className="h-3.5 w-3.5" />
-                                <span>{ag.label}</span>
-                              </button>
-                            );
-                          })}
-                          {!detail.component.coordinator_id && (
-                            <button
-                              type="button"
-                              disabled={orchBusy}
-                              onClick={() => void handleLaunchOrchestrator()}
-                              className="inline-flex items-center gap-1 rounded-md border border-dashed border-border px-2.5 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary"
-                            >
-                              <IconPlus className="h-3.5 w-3.5" />
-                              <span>Запустить Оркестратора</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Full native BLAGODEV agent chat workspace (no simple=1) */}
-                      <div className="min-h-0 flex-1 overflow-hidden">
-                        <TaskDetailRoute key={currentChatId} taskId={currentChatId} />
-                      </div>
+                    <div className="min-h-0 flex-1 overflow-hidden">
+                      <TaskDetailRoute key={currentChatId} taskId={currentChatId} />
                     </div>
                   );
                 })()}

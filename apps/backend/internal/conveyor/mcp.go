@@ -459,7 +459,7 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 	// 12. blago_get_pipeline_state
 	mcpSrv.AddTool(
 		mcp.NewTool("blago_get_pipeline_state",
-			mcp.WithDescription("Get the current delivery pipeline state machine for a component: current strict stage (prep, dev, ci, audit, docs, testnet, approval, prod, retro, done), optional prep checkboxes, stage toggles (blackbox_required, docs_required, testnet_required, approval_required), stage_tasks, audit_round, gate_status, and history."),
+			mcp.WithDescription("Get the current delivery pipeline state machine for a component: current strict stage (prep, dev, ci, audit, docs, testnet, approval, prod, retro, done), enabled_stages (all stages are optional checkboxes; audit_required/retro_required mirror it), legacy toggles (blackbox_required, docs_required, testnet_required, approval_required), orchestrator_task_id (the single project agent session for the whole process — stage switches never create tasks), stage_context_dirty, audit_round, gate_status, and history."),
 			mcp.WithString("component_id", mcp.Required(), mcp.Description("Blagorost component ID.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

@@ -106,6 +106,11 @@ func (b *BlagoBridge) SetRuntimeDeps(deps RuntimeDeps) {
 	b.mu.Lock()
 	b.deps = deps
 	b.mu.Unlock()
+	if deps.TaskSvc != nil {
+		deps.TaskSvc.SetMessageCreateHook(func(ctx context.Context, req *taskservice.CreateMessageRequest) string {
+			return b.conveyorStageContextPrefix(ctx, req.TaskID, req.TaskSessionID)
+		})
+	}
 }
 
 func (b *BlagoBridge) runtimeDeps() RuntimeDeps {
@@ -552,6 +557,7 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 	extID := "conveyor:orchestrator:" + comp.BlagoID
 	if existing, err := b.findExistingTaskByExternalID(ctx, extID); err == nil && existing != nil {
 		_ = b.store.UpdateComponentCoordinator(ctx, comp.BlagoID, existing.TaskID)
+		b.recordOrchestratorTask(ctx, comp, existing.TaskID)
 		return &LaunchResult{
 			TaskID:     existing.TaskID,
 			Identifier: existing.Identifier,
@@ -574,7 +580,7 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 	}
 
 	prompt := fmt.Sprintf(
-		"Ты — **Агент-оркестратор компонента #%s «%s»** (проект #%s) в системе BLAGODEV.\n\n"+
+		"Ты — **агент компонента #%s «%s»** (проект #%s) в системе BLAGODEV. Ты один ведёшь весь процесс компонента от начала до конца в этой единственной сессии: этапы конвейера (опциональные, настраиваются галочками) не переключают агента и не создают новых задач — при автоматическом переходе между этапами тебе придёт промпт этапа сюда же, при ручном переключении Мастером ты увидишь пометку об этапе в его следующем сообщении. Актуальный этап и включённые этапы смотри через `blago_get_pipeline_state`.\n\n"+
 			"Описание компонента:\n%s\n\n"+
 			"### Твои инструменты и правила:\n"+
 			"1. У тебя подключён встроенный MCP-сервер `blago` (`/mcp/blago`): используй `blago_get_component`, `blago_search_artifacts`, `blago_read_artifact`, `blago_save_artifact`, `blago_query_project_chat`, `blago_list_project_meetings`.\n"+
@@ -582,7 +588,7 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 			"3. Поддерживай методологию BMAD (`bmad-create-prd`, `bmad-create-architecture`, `bmad-create-ux-design`, `bmad-create-epics-and-stories`, `doc-shoot`). Любая фаза опциональна — действуй по запросу Мастера.\n"+
 			"4. **Жёсткое правило стендов и сборок:** работай прямо на поднятых дев-стендах (не поднимай дубли Docker-стеков). Тяжёлые сборки и тесты локально на дев-сервере НЕ запускай — отделяем машину разработки от раннеров.\n"+
 			"5. **Стандарт веток, PR и CI:** все изменения веди в отдельной ветке (не пушь напрямую в `main`/`dev`). Пушь ветку на удалённый репозиторий, открывай PR, привязывай его через MCP `blago_attach_pr` (`kind: \"release\"`) и доводи быстрые CI-чеки на раннерах GitHub Actions (`gh pr checks` / ветка `ci/tests`) до зелёного. Если в репозитории ещё нет CI workflow — организуй его по стандарту `mono`.\n"+
-			"6. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`. Без привязанного PR переход с этапа «Дев» дальше заблокирован.",
+			"6. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`. Без привязанного PR переход с этапа «Дев» дальше заблокирован. Этапы конвейера — опциональные (галочки Мастера): выключенные этапы пропускаются автоматически.",
 		comp.BlagoID, comp.Title, comp.ProjectBlagoID, comp.Description,
 	)
 
@@ -599,7 +605,7 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 	created, err := deps.TaskSvc.CreateTask(authCtx, &taskservice.CreateTaskRequest{
 		WorkspaceID:  wsID,
 		WorkflowID:   wfID,
-		Title:        fmt.Sprintf("[Оркестратор #%s] %s", comp.BlagoID, comp.Title),
+		Title:        fmt.Sprintf("#%s %s", comp.BlagoID, comp.Title),
 		Description:  prompt,
 		Priority:     "high",
 		Repositories: repos,
@@ -613,6 +619,7 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 	b.AssignTaskToUser(ctx, created.Task.ID, "")
 
 	_ = b.store.UpdateComponentCoordinator(ctx, comp.BlagoID, created.Task.ID)
+	b.recordOrchestratorTask(ctx, comp, created.Task.ID)
 	return &LaunchResult{
 		TaskID:     created.Task.ID,
 		Identifier: created.Task.Identifier,
@@ -621,6 +628,21 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 		URL:        "/tasks/" + created.Task.ID,
 		Reused:     false,
 	}, nil
+}
+
+// recordOrchestratorTask pins the single project-agent task onto the component
+// pipeline so every stage transition and chat button resolves to it.
+func (b *BlagoBridge) recordOrchestratorTask(ctx context.Context, comp *Component, taskID string) {
+	if comp == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	p, err := b.store.GetOrCreateComponentPipeline(ctx, comp)
+	if err != nil {
+		return
+	}
+	p.OrchestratorTaskID = taskID
+	p.StageTasks[string(p.Stage)] = taskID
+	_ = b.store.SavePipeline(ctx, p)
 }
 
 // LaunchBMADPhase starts a focused BMAD phase session (prd, arch, ux, epics, docs) for a component.
