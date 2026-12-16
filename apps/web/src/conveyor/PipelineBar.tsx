@@ -149,7 +149,12 @@ function lineSegments(pipeline: ConveyorPipeline): LineSegment[] {
     else if (idx === stageIdx) state = "current";
     else if (idx < stageIdx) state = "done";
     if (st.id === "audit" && pipeline.audit_round > 0 && state !== "off") {
-      segs.push({ id: st.id, short: st.short, state, title: `${st.label} #${pipeline.audit_round}` });
+      segs.push({
+        id: st.id,
+        short: st.short,
+        state,
+        title: `${st.label} #${pipeline.audit_round}`,
+      });
     } else {
       segs.push({ id: st.id, short: st.short, state, title: st.label });
     }
@@ -377,7 +382,10 @@ export function PipelineBar({
                   disabled={busy || !clickable}
                   onClick={() =>
                     clickable &&
-                    void handleTransition(sg.id as PipelineStage, `Этап «${sg.title}» выбран Мастером`)
+                    void handleTransition(
+                      sg.id as PipelineStage,
+                      `Этап «${sg.title}» выбран Мастером`,
+                    )
                   }
                   title={
                     clickable
@@ -431,7 +439,9 @@ export function PipelineBar({
             title="Галочки включённых этапов конвейера (все этапы опциональны)"
           >
             <IconChecklist className="h-3.5 w-3.5" />
-            <span>Этапы ({enabledCount}/{ALL_STAGE_KEYS.length})</span>
+            <span>
+              Этапы ({enabledCount}/{ALL_STAGE_KEYS.length})
+            </span>
           </button>
 
           <button
@@ -531,7 +541,9 @@ export function PipelineBar({
                 onClick={() =>
                   void handleTransition(
                     nextStage,
-                    nextStage === "done" ? "Компонент завершён" : `Переход на этап «${stageLabel(nextStage)}»`,
+                    nextStage === "done"
+                      ? "Компонент завершён"
+                      : `Переход на этап «${stageLabel(nextStage)}»`,
                   )
                 }
                 className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium hover:opacity-90 disabled:opacity-50 ${
@@ -547,9 +559,7 @@ export function PipelineBar({
                 ) : (
                   <IconArrowRight className="h-3.5 w-3.5" />
                 )}
-                <span>
-                  {nextStage === "done" ? "Завершить компонент" : stageLabel(nextStage)}
-                </span>
+                <span>{nextStage === "done" ? "Завершить компонент" : stageLabel(nextStage)}</span>
               </button>
             </>
           )}
@@ -576,7 +586,8 @@ export function PipelineBar({
         <div className="mt-2.5 rounded-md border border-border bg-background px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <span className="text-muted-foreground">
-              Этапы конвейера ({enabledCount}/{ALL_STAGE_KEYS.length} включены; выключенные пропускаются):
+              Этапы конвейера ({enabledCount}/{ALL_STAGE_KEYS.length} включены; выключенные
+              пропускаются):
             </span>
             {ALL_STAGE_KEYS.map((st) => {
               const prepItem = PREP_ITEMS.find((i) => i.phase === st.key);

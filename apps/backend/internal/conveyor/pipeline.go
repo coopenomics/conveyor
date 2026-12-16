@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/auth/httpmw"
-	taskmodels "github.com/kandev/kandev/internal/task/models"
 	taskservice "github.com/kandev/kandev/internal/task/service"
 )
 
@@ -1094,7 +1093,7 @@ func (b *BlagoBridge) conveyorStageContextPrefix(ctx context.Context, taskID, se
 	if err != nil {
 		return ""
 	}
-	b.hydratePipeline(&p)
+	b.store.hydratePipeline(&p)
 	noteSuffix := ""
 	for i := len(p.History) - 1; i >= 0; i-- {
 		if p.History[i].Action == "transition" {

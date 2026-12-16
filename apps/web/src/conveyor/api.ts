@@ -148,16 +148,7 @@ export interface LaunchResult {
 }
 
 export type PipelineStage =
-  | "prep"
-  | "dev"
-  | "ci"
-  | "audit"
-  | "docs"
-  | "testnet"
-  | "approval"
-  | "prod"
-  | "retro"
-  | "done";
+  "prep" | "dev" | "ci" | "audit" | "docs" | "testnet" | "approval" | "prod" | "retro" | "done";
 export type GateStatus = "open" | "running" | "waiting_approval" | "rejected";
 
 export interface PipelineHistoryEntry {
