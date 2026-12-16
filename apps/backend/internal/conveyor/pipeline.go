@@ -339,14 +339,6 @@ func (p *Pipeline) syncEnabledStages() map[string]bool {
 			ordered = append(ordered, k)
 		}
 	}
-	if patch.StageDone != nil {
-		if p.StageDone == nil {
-			p.StageDone = map[string]bool{}
-		}
-		for k, v := range *patch.StageDone {
-			p.StageDone[strings.TrimSpace(k)] = v
-		}
-	}
 	// Prep readiness is mirrored into stage_done so every stage shows one ✓ state.
 	syncPrepDone := func(status, key string) {
 		if p.StageDone == nil {
@@ -729,6 +721,14 @@ func (b *BlagoBridge) UpdateComponentPipelineOptions(ctx context.Context, compon
 	if patch.ApprovalRequired != nil {
 		p.ApprovalRequired = *patch.ApprovalRequired
 	}
+	if patch.StageDone != nil {
+		if p.StageDone == nil {
+			p.StageDone = map[string]bool{}
+		}
+		for k, v := range *patch.StageDone {
+			p.StageDone[strings.TrimSpace(k)] = v
+		}
+	}
 	// Unified enabled-stage set: individual *_required patches fold into the
 	// current set, then an explicit enabled_stages list (the Этапы drawer) wins.
 	enabled := effectiveEnabledStages(p)
@@ -776,14 +776,6 @@ func (b *BlagoBridge) UpdateComponentPipelineOptions(ctx context.Context, compon
 	for _, k := range EnableableStageKeys {
 		if enabled[k] {
 			ordered = append(ordered, k)
-		}
-	}
-	if patch.StageDone != nil {
-		if p.StageDone == nil {
-			p.StageDone = map[string]bool{}
-		}
-		for k, v := range *patch.StageDone {
-			p.StageDone[strings.TrimSpace(k)] = v
 		}
 	}
 	// Prep readiness is mirrored into stage_done so every stage shows one ✓ state.
