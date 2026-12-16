@@ -191,10 +191,13 @@ export interface ConveyorPipeline {
   prep_epics: string;
   docs_required: boolean;
   blackbox_required?: boolean;
+  testnet_required?: boolean;
+  approval_required?: boolean;
   audit_round: number;
   pending_target_stage: string;
   pending_summary: string;
   active_task_id: string;
+  stage_tasks?: Record<string, string>;
   prs?: PipelinePR[];
   history: PipelineHistoryEntry[];
   created_at: string;
@@ -257,21 +260,30 @@ export function syncConveyor(pull: boolean) {
 }
 
 export function listConveyorProjects() {
-  return fetchJson<{ projects: ConveyorProject[] }>("/api/v1/conveyor/projects?include_components=true", {
-    cache: "no-store",
-  });
+  return fetchJson<{ projects: ConveyorProject[] }>(
+    "/api/v1/conveyor/projects?include_components=true",
+    {
+      cache: "no-store",
+    },
+  );
 }
 
 export function getComponentDetail(componentId: string) {
-  return fetchJson<ComponentDetailResponse>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}`, {
-    cache: "no-store",
-  });
+  return fetchJson<ComponentDetailResponse>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}`,
+    {
+      cache: "no-store",
+    },
+  );
 }
 
 export function getArtifactDetail(artifactId: string) {
-  return fetchJson<{ artifact: ConveyorArtifact }>(`/api/v1/conveyor/artifacts/${encodeURIComponent(artifactId)}`, {
-    cache: "no-store",
-  });
+  return fetchJson<{ artifact: ConveyorArtifact }>(
+    `/api/v1/conveyor/artifacts/${encodeURIComponent(artifactId)}`,
+    {
+      cache: "no-store",
+    },
+  );
 }
 
 export function createConveyorArtifact(payload: {
@@ -292,7 +304,11 @@ export function publishConveyorArtifact(artifactId: string) {
   );
 }
 
-export function createComponentRelease(componentId: string, name: string, stage: ReleaseStage = "dev") {
+export function createComponentRelease(
+  componentId: string,
+  name: string,
+  stage: ReleaseStage = "dev",
+) {
   return postJson<{ release: ConveyorRelease }>(
     `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/releases`,
     { name, stage },
@@ -349,9 +365,13 @@ export function launchBlagoIssue(
     workflow_id?: string;
     agent_profile_id?: string;
     release_id?: string;
+    auto_review?: boolean;
   },
 ) {
-  return postJson<LaunchResult>(`/api/v1/conveyor/issues/${encodeURIComponent(issueId)}/launch`, payload);
+  return postJson<LaunchResult>(
+    `/api/v1/conveyor/issues/${encodeURIComponent(issueId)}/launch`,
+    payload,
+  );
 }
 
 export function launchComponentOrchestrator(
@@ -362,7 +382,10 @@ export function launchComponentOrchestrator(
     workflow_id?: string;
   },
 ) {
-  return postJson<LaunchResult>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/orchestrator`, payload);
+  return postJson<LaunchResult>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/orchestrator`,
+    payload,
+  );
 }
 
 export interface MasterTimeLog {
@@ -394,7 +417,10 @@ export function launchBMADPhase(
     workflow_id?: string;
   },
 ) {
-  return postJson<LaunchResult>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/bmad-phase`, payload);
+  return postJson<LaunchResult>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/bmad-phase`,
+    payload,
+  );
 }
 
 export interface GlobalActiveMasterTimer {
@@ -409,9 +435,12 @@ export function getGlobalActiveMasterTimer() {
 }
 
 export function getMasterTime(componentId: string) {
-  return fetchJson<MasterTimeSummary>(`/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time`, {
-    cache: "no-store",
-  });
+  return fetchJson<MasterTimeSummary>(
+    `/api/v1/conveyor/components/${encodeURIComponent(componentId)}/time`,
+    {
+      cache: "no-store",
+    },
+  );
 }
 
 export function startMasterTime(componentId: string) {
@@ -436,7 +465,9 @@ export function logManualMasterTime(componentId: string, minutes: number, note =
 }
 
 export function listDashboardPipelines() {
-  return fetchJson<{ pipelines: ConveyorPipeline[] }>("/api/v1/conveyor/pipelines", { cache: "no-store" });
+  return fetchJson<{ pipelines: ConveyorPipeline[] }>("/api/v1/conveyor/pipelines", {
+    cache: "no-store",
+  });
 }
 
 export function updatePipelineOptions(
@@ -448,6 +479,8 @@ export function updatePipelineOptions(
     prep_epics?: string;
     docs_required?: boolean;
     blackbox_required?: boolean;
+    testnet_required?: boolean;
+    approval_required?: boolean;
   },
 ) {
   return patchJson<{ pipeline: ConveyorPipeline }>(
@@ -462,6 +495,7 @@ export function transitionPipeline(
     target_stage: PipelineStage;
     note?: string;
     run_automation?: boolean;
+    force_new_task?: boolean;
   },
 ) {
   return postJson<{ pipeline: ConveyorPipeline }>(

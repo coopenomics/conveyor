@@ -4,14 +4,9 @@ name: Preview Environment
 #   pull_request: same-repo PRs (secrets available, safe to run on PR head)
 #   pull_request_target: fork PRs (secrets available via base repo, gated by allowlist)
 # Exactly one job runs per PR event based on event_name AND head repo identity.
+# Disabled for coopenomics/conveyor: upstream kdlbs cloud preview sprites are not used here.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
-  pull_request_target:
-    # `labeled` is needed so a maintainer applying `safe-to-review` to a fork PR
-    # triggers a deploy against the current head SHA. Subsequent fork pushes
-    # (synchronize) re-use the maintainer's approval for the new head.
-    types: [opened, synchronize, reopened, closed, labeled]
+  workflow_dispatch:
 
 concurrency:
   group: preview-env-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}

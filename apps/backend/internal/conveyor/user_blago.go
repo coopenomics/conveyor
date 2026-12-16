@@ -58,13 +58,13 @@ func (a *UserBlagoAccount) IsIsolated() bool {
 // GetUserBlagoAccount returns the Blagorost binding for a BLAGODEV user_id.
 func (s *Store) GetUserBlagoAccount(ctx context.Context, userID string) (*UserBlagoAccount, error) {
 	var acc UserBlagoAccount
-	err := s.reader.GetContext(ctx, &acc, `
+	err := s.reader.GetContext(ctx, &acc, s.reader.Rebind(`
 		SELECT user_id, blago_username, blago_coopname, blago_env, blago_dir,
 		       session_status, allowed_project_ids, allowed_component_ids,
 		       last_pull_at, last_error, linked_at, updated_at
 		FROM conveyor_user_blago_accounts
 		WHERE user_id = ?
-	`, userID)
+	`), userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -96,7 +96,7 @@ func (s *Store) UpsertUserBlagoAccount(ctx context.Context, acc UserBlagoAccount
 	if strings.TrimSpace(acc.AllowedComponentIDsJSON) == "" {
 		acc.AllowedComponentIDsJSON = "[]"
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_user_blago_accounts (
 			user_id, blago_username, blago_coopname, blago_env, blago_dir,
 			session_status, allowed_project_ids, allowed_component_ids,
@@ -122,7 +122,7 @@ func (s *Store) UpsertUserBlagoAccount(ctx context.Context, acc UserBlagoAccount
 			END,
 			last_error = excluded.last_error,
 			updated_at = excluded.updated_at
-	`, acc.UserID, acc.BlagoUsername, acc.BlagoCoopname, acc.BlagoEnv, acc.BlagoDir,
+	`), acc.UserID, acc.BlagoUsername, acc.BlagoCoopname, acc.BlagoEnv, acc.BlagoDir,
 		acc.SessionStatus, acc.AllowedProjectIDsJSON, acc.AllowedComponentIDsJSON,
 		acc.LastPullAt, acc.LastError, acc.LinkedAt, acc.UpdatedAt)
 	if err != nil {
@@ -142,11 +142,11 @@ func (s *Store) UpdateUserBlagoAccess(ctx context.Context, userID string, projec
 	if componentIDs == nil {
 		cJSON = []byte("[]")
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_user_blago_accounts
 		SET allowed_project_ids = ?, allowed_component_ids = ?, last_pull_at = ?, last_error = ?, updated_at = ?
 		WHERE user_id = ?
-	`, string(pJSON), string(cJSON), now, lastErr, now, userID)
+	`), string(pJSON), string(cJSON), now, lastErr, now, userID)
 	return err
 }
 
@@ -154,18 +154,18 @@ func (s *Store) UpdateUserBlagoAccess(ctx context.Context, userID string, projec
 func (s *Store) MarkUserBlagoSessionStatus(ctx context.Context, userID, status string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	if status == "unlinked" {
-		_, err := s.writer.ExecContext(ctx, `
+		_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 			UPDATE conveyor_user_blago_accounts
 			SET session_status = ?, allowed_project_ids = '[]', allowed_component_ids = '[]', last_error = '', updated_at = ?
 			WHERE user_id = ?
-		`, status, now, userID)
+		`), status, now, userID)
 		return err
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_user_blago_accounts
 		SET session_status = ?, updated_at = ?
 		WHERE user_id = ?
-	`, status, now, userID)
+	`), status, now, userID)
 	return err
 }
 
@@ -247,7 +247,7 @@ func (b *BlagoBridge) CheckProjectAccess(ctx context.Context, projectID string) 
 	}
 	allowed := acc.AllowedProjectIDs()
 	if len(allowed) == 0 && acc.LastPullAt == "" {
-		return nil
+		return fmt.Errorf("%w: выполняется первичная синхронизация прав доступа в Благоросте", ErrAccessDenied)
 	}
 	for _, id := range allowed {
 		if id == projectID {
@@ -268,7 +268,7 @@ func (b *BlagoBridge) CheckComponentAccess(ctx context.Context, componentID stri
 	}
 	allowedComp := acc.AllowedComponentIDs()
 	if len(allowedComp) == 0 && len(acc.AllowedProjectIDs()) == 0 && acc.LastPullAt == "" {
-		return nil
+		return fmt.Errorf("%w: выполняется первичная синхронизация прав доступа в Благоросте", ErrAccessDenied)
 	}
 	for _, id := range allowedComp {
 		if id == componentID {
@@ -296,7 +296,7 @@ func (b *BlagoBridge) FilterProjectsForContext(ctx context.Context, projects []P
 		return []Project{}
 	}
 	if len(acc.AllowedProjectIDs()) == 0 && acc.LastPullAt == "" {
-		return projects
+		return []Project{}
 	}
 	projSet := make(map[string]struct{}, len(acc.AllowedProjectIDs()))
 	for _, id := range acc.AllowedProjectIDs() {
@@ -335,7 +335,7 @@ func (b *BlagoBridge) FilterPipelinesForContext(ctx context.Context, items []Pip
 		return []Pipeline{}
 	}
 	if len(acc.AllowedComponentIDs()) == 0 && len(acc.AllowedProjectIDs()) == 0 && acc.LastPullAt == "" {
-		return items
+		return []Pipeline{}
 	}
 	projSet := make(map[string]struct{}, len(acc.AllowedProjectIDs()))
 	for _, id := range acc.AllowedProjectIDs() {
@@ -368,9 +368,9 @@ func (b *BlagoBridge) AssignTaskToUser(ctx context.Context, taskID, userID strin
 	if userID == "" {
 		return
 	}
-	_, _ = b.store.writer.ExecContext(ctx, `
+	_, _ = b.store.writer.ExecContext(ctx, b.store.writer.Rebind(`
 		UPDATE tasks SET assignee_user_id = ? WHERE id = ?
-	`, userID, taskID)
+	`), userID, taskID)
 }
 
 func requestContextWithGinIdentity(c *gin.Context) context.Context {

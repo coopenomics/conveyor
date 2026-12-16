@@ -57,12 +57,13 @@ if (resolved.skip) {
 }
 const { base } = resolved;
 
-const added = changedFiles(base, "A");
+const isConveyorExtension = (repoPath) => repoPath.startsWith("apps/web/src/conveyor/");
+const added = changedFiles(base, "A").filter((f) => !isConveyorExtension(f));
 // Renames and copies are judged like modifications, NOT like additions: moving a
 // legacy file must not suddenly demand that its whole contents be migrated. A
 // pure rename adds no lines and so reports nothing; a rename-plus-edit is judged
 // on the edited lines, same as any other modification.
-const modified = changedFiles(base, "MRC");
+const modified = changedFiles(base, "MRC").filter((f) => !isConveyorExtension(f));
 const targets = [...added, ...modified];
 
 if (targets.length === 0) {

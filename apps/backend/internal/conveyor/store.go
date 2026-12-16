@@ -67,7 +67,7 @@ func (s *Store) UpsertProject(ctx context.Context, p Project) error {
 	if repoJSON == "" {
 		repoJSON = encodeStringSlice(p.RepoIDs)
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_projects (
 			blago_id, hash, slug, title, status, description, dir_path, repo_ids_json, synced_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -79,7 +79,7 @@ func (s *Store) UpsertProject(ctx context.Context, p Project) error {
 			description = excluded.description,
 			dir_path = excluded.dir_path,
 			synced_at = excluded.synced_at
-	`, p.BlagoID, p.Hash, p.Slug, p.Title, p.Status, p.Description, p.DirPath, repoJSON, p.SyncedAt)
+	`), p.BlagoID, p.Hash, p.Slug, p.Title, p.Status, p.Description, p.DirPath, repoJSON, p.SyncedAt)
 	return err
 }
 
@@ -93,7 +93,7 @@ func (s *Store) UpsertComponent(ctx context.Context, c Component) error {
 	if repoJSON == "" {
 		repoJSON = encodeStringSlice(c.RepoIDs)
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_components (
 			blago_id, project_blago_id, hash, slug, title, status, description, dir_path,
 			coordinator_id, master_time_issue_id, repo_ids_json, synced_at
@@ -107,7 +107,7 @@ func (s *Store) UpsertComponent(ctx context.Context, c Component) error {
 			description = excluded.description,
 			dir_path = excluded.dir_path,
 			synced_at = excluded.synced_at
-	`, c.BlagoID, c.ProjectBlagoID, c.Hash, c.Slug, c.Title, c.Status, c.Description, c.DirPath,
+	`), c.BlagoID, c.ProjectBlagoID, c.Hash, c.Slug, c.Title, c.Status, c.Description, c.DirPath,
 		c.CoordinatorID, c.MasterTimeIssueID, repoJSON, c.SyncedAt)
 	return err
 }
@@ -126,7 +126,7 @@ func (s *Store) UpsertArtifact(ctx context.Context, a Artifact) error {
 	if a.PublishStatus == "" {
 		a.PublishStatus = PublishStatusDraftLocal
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_artifacts (
 			id, scope, scope_id, blago_req_id, kind, title, file_path,
 			publish_mode, publish_status, updated_at
@@ -142,7 +142,7 @@ func (s *Store) UpsertArtifact(ctx context.Context, a Artifact) error {
 				ELSE conveyor_artifacts.publish_status
 			END,
 			updated_at = excluded.updated_at
-	`, a.ID, a.Scope, a.ScopeID, a.BlagoReqID, a.Kind, a.Title, a.FilePath,
+	`), a.ID, a.Scope, a.ScopeID, a.BlagoReqID, a.Kind, a.Title, a.FilePath,
 		a.PublishMode, a.PublishStatus, a.UpdatedAt)
 	return err
 }
@@ -182,10 +182,10 @@ func (s *Store) ListProjects(ctx context.Context, includeComponents bool) ([]Pro
 // GetProject returns a single project by blago_id.
 func (s *Store) GetProject(ctx context.Context, blagoID string) (*Project, error) {
 	var p Project
-	err := s.reader.GetContext(ctx, &p, `
+	err := s.reader.GetContext(ctx, &p, s.reader.Rebind(`
 		SELECT blago_id, hash, slug, title, status, description, dir_path, repo_ids_json, synced_at
 		FROM conveyor_projects WHERE blago_id = ?
-	`, blagoID)
+	`), blagoID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -206,13 +206,13 @@ func (s *Store) ListComponents(ctx context.Context, projectBlagoID string) ([]Co
 	var comps []Component
 	var err error
 	if projectBlagoID != "" {
-		err = s.reader.SelectContext(ctx, &comps, `
+		err = s.reader.SelectContext(ctx, &comps, s.reader.Rebind(`
 			SELECT blago_id, project_blago_id, hash, slug, title, status, description, dir_path,
 			       coordinator_id, master_time_issue_id, repo_ids_json, synced_at
 			FROM conveyor_components
 			WHERE project_blago_id = ?
 			ORDER BY CAST(blago_id AS INTEGER), blago_id
-		`, projectBlagoID)
+		`), projectBlagoID)
 	} else {
 		err = s.reader.SelectContext(ctx, &comps, `
 			SELECT blago_id, project_blago_id, hash, slug, title, status, description, dir_path,
@@ -236,11 +236,11 @@ func (s *Store) ListComponents(ctx context.Context, projectBlagoID string) ([]Co
 // GetComponent returns a single component by blago_id.
 func (s *Store) GetComponent(ctx context.Context, blagoID string) (*Component, error) {
 	var c Component
-	err := s.reader.GetContext(ctx, &c, `
+	err := s.reader.GetContext(ctx, &c, s.reader.Rebind(`
 		SELECT blago_id, project_blago_id, hash, slug, title, status, description, dir_path,
 		       coordinator_id, master_time_issue_id, repo_ids_json, synced_at
 		FROM conveyor_components WHERE blago_id = ?
-	`, blagoID)
+	`), blagoID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -253,9 +253,9 @@ func (s *Store) GetComponent(ctx context.Context, blagoID string) (*Component, e
 
 // UpdateComponentRepos updates repo_ids_json for a component.
 func (s *Store) UpdateComponentRepos(ctx context.Context, blagoID string, repoIDs []string) error {
-	res, err := s.writer.ExecContext(ctx, `
+	res, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_components SET repo_ids_json = ? WHERE blago_id = ?
-	`, encodeStringSlice(repoIDs), blagoID)
+	`), encodeStringSlice(repoIDs), blagoID)
 	if err != nil {
 		return err
 	}
@@ -268,9 +268,9 @@ func (s *Store) UpdateComponentRepos(ctx context.Context, blagoID string, repoID
 
 // UpdateComponentCoordinator binds a native Kandev coordinator_id to a component.
 func (s *Store) UpdateComponentCoordinator(ctx context.Context, blagoID, coordinatorID string) error {
-	res, err := s.writer.ExecContext(ctx, `
+	res, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_components SET coordinator_id = ? WHERE blago_id = ?
-	`, coordinatorID, blagoID)
+	`), coordinatorID, blagoID)
 	if err != nil {
 		return err
 	}
@@ -283,9 +283,9 @@ func (s *Store) UpdateComponentCoordinator(ctx context.Context, blagoID, coordin
 
 // UpdateComponentMasterTimeIssue records the technical Master time issue ID on a component.
 func (s *Store) UpdateComponentMasterTimeIssue(ctx context.Context, blagoID, issueID string) error {
-	res, err := s.writer.ExecContext(ctx, `
+	res, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_components SET master_time_issue_id = ? WHERE blago_id = ?
-	`, issueID, blagoID)
+	`), issueID, blagoID)
 	if err != nil {
 		return err
 	}
@@ -321,7 +321,7 @@ func (s *Store) ListArtifacts(ctx context.Context, scope, scopeID, query string)
 	q += " ORDER BY updated_at DESC, title ASC"
 
 	var items []Artifact
-	if err := s.reader.SelectContext(ctx, &items, q, args...); err != nil {
+	if err := s.reader.SelectContext(ctx, &items, s.reader.Rebind(q), args...); err != nil {
 		return nil, err
 	}
 	if items == nil {
@@ -333,12 +333,12 @@ func (s *Store) ListArtifacts(ctx context.Context, scope, scopeID, query string)
 // GetArtifact fetches an artifact by its conveyor id or blago_req_id.
 func (s *Store) GetArtifact(ctx context.Context, id string) (*Artifact, error) {
 	var a Artifact
-	err := s.reader.GetContext(ctx, &a, `
+	err := s.reader.GetContext(ctx, &a, s.reader.Rebind(`
 		SELECT id, scope, scope_id, blago_req_id, kind, title, file_path, publish_mode, publish_status, updated_at
 		FROM conveyor_artifacts
 		WHERE id = ? OR blago_req_id = ?
 		LIMIT 1
-	`, id, id)
+	`), id, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -351,13 +351,13 @@ func (s *Store) GetArtifact(ctx context.Context, id string) (*Artifact, error) {
 // UpdateArtifactPublishStatus updates publish_status (and optionally blago_req_id).
 func (s *Store) UpdateArtifactPublishStatus(ctx context.Context, id string, status PublishStatus, blagoReqID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := s.writer.ExecContext(ctx, `
+	res, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_artifacts
 		SET publish_status = ?,
 		    blago_req_id = CASE WHEN ? != '' THEN ? ELSE blago_req_id END,
 		    updated_at = ?
 		WHERE id = ?
-	`, status, blagoReqID, blagoReqID, now, id)
+	`), status, blagoReqID, blagoReqID, now, id)
 	if err != nil {
 		return err
 	}
@@ -382,10 +382,10 @@ func (s *Store) CreateRelease(ctx context.Context, r Release) (*Release, error) 
 	if r.CreatedAt == "" {
 		r.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_releases (id, component_blago_id, name, stage, workflow_id, created_at, released_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, r.ID, r.ComponentBlagoID, r.Name, r.Stage, r.WorkflowID, r.CreatedAt, r.ReleasedAt)
+	`), r.ID, r.ComponentBlagoID, r.Name, r.Stage, r.WorkflowID, r.CreatedAt, r.ReleasedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -395,12 +395,12 @@ func (s *Store) CreateRelease(ctx context.Context, r Release) (*Release, error) 
 // ListReleases returns all releases for a component along with their linked tasks.
 func (s *Store) ListReleases(ctx context.Context, componentBlagoID string) ([]Release, error) {
 	var releases []Release
-	if err := s.reader.SelectContext(ctx, &releases, `
+	if err := s.reader.SelectContext(ctx, &releases, s.reader.Rebind(`
 		SELECT id, component_blago_id, name, stage, workflow_id, created_at, released_at
 		FROM conveyor_releases
 		WHERE component_blago_id = ?
 		ORDER BY created_at DESC
-	`, componentBlagoID); err != nil {
+	`), componentBlagoID); err != nil {
 		return nil, err
 	}
 	for i := range releases {
@@ -425,12 +425,12 @@ func (s *Store) UpdateReleaseStage(ctx context.Context, releaseID string, stage 
 	if stage == StageDone {
 		releasedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	res, err := s.writer.ExecContext(ctx, `
+	res, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_releases
 		SET stage = ?,
 		    released_at = CASE WHEN ? != '' THEN ? ELSE released_at END
 		WHERE id = ?
-	`, stage, releasedAt, releasedAt, releaseID)
+	`), stage, releasedAt, releasedAt, releaseID)
 	if err != nil {
 		return err
 	}
@@ -443,24 +443,24 @@ func (s *Store) UpdateReleaseStage(ctx context.Context, releaseID string, stage 
 
 // AttachReleaseTask links a Kandev task and Blagorost issue to a release.
 func (s *Store) AttachReleaseTask(ctx context.Context, rt ReleaseTask) error {
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_release_tasks (release_id, kandev_task_id, blago_issue_id)
 		VALUES (?, ?, ?)
 		ON CONFLICT(release_id, kandev_task_id) DO UPDATE SET
 			blago_issue_id = excluded.blago_issue_id
-	`, rt.ReleaseID, rt.KandevTaskID, rt.BlagoIssueID)
+	`), rt.ReleaseID, rt.KandevTaskID, rt.BlagoIssueID)
 	return err
 }
 
 // ListReleaseTasks returns all tasks attached to a release.
 func (s *Store) ListReleaseTasks(ctx context.Context, releaseID string) ([]ReleaseTask, error) {
 	var tasks []ReleaseTask
-	if err := s.reader.SelectContext(ctx, &tasks, `
+	if err := s.reader.SelectContext(ctx, &tasks, s.reader.Rebind(`
 		SELECT release_id, kandev_task_id, blago_issue_id
 		FROM conveyor_release_tasks
 		WHERE release_id = ?
 		ORDER BY blago_issue_id, kandev_task_id
-	`, releaseID); err != nil {
+	`), releaseID); err != nil {
 		return nil, err
 	}
 	if tasks == nil {
@@ -481,11 +481,11 @@ func (s *Store) CreateMasterTimeLog(ctx context.Context, entry MasterTimeLog) (*
 	if entry.SyncedToBlago {
 		synced = 1
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		INSERT INTO conveyor_master_time_logs (
 			id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, entry.ID, entry.ComponentBlagoID, entry.UserID, entry.BlagoIssueID,
+	`), entry.ID, entry.ComponentBlagoID, entry.UserID, entry.BlagoIssueID,
 		entry.StartedAt, entry.StoppedAt, entry.Minutes, entry.Note, synced)
 	if err != nil {
 		return nil, err
@@ -496,12 +496,12 @@ func (s *Store) CreateMasterTimeLog(ctx context.Context, entry MasterTimeLog) (*
 // ListMasterTimeLogs lists time logs for a component.
 func (s *Store) ListMasterTimeLogs(ctx context.Context, componentBlagoID string) ([]MasterTimeLog, error) {
 	var logs []MasterTimeLog
-	if err := s.reader.SelectContext(ctx, &logs, `
+	if err := s.reader.SelectContext(ctx, &logs, s.reader.Rebind(`
 		SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
 		FROM conveyor_master_time_logs
 		WHERE component_blago_id = ?
 		ORDER BY started_at DESC
-	`, componentBlagoID); err != nil {
+	`), componentBlagoID); err != nil {
 		return nil, err
 	}
 	if logs == nil {
@@ -513,13 +513,13 @@ func (s *Store) ListMasterTimeLogs(ctx context.Context, componentBlagoID string)
 // GetActiveMasterTimeLog returns the currently running timer for a component, if any.
 func (s *Store) GetActiveMasterTimeLog(ctx context.Context, componentBlagoID string) (*MasterTimeLog, error) {
 	var entry MasterTimeLog
-	err := s.reader.GetContext(ctx, &entry, `
+	err := s.reader.GetContext(ctx, &entry, s.reader.Rebind(`
 		SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
 		FROM conveyor_master_time_logs
 		WHERE component_blago_id = ? AND stopped_at = ''
 		ORDER BY started_at DESC
 		LIMIT 1
-	`, componentBlagoID)
+	`), componentBlagoID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -554,7 +554,7 @@ func (s *Store) FinishMasterTimeLog(ctx context.Context, id, blagoIssueID, stopp
 	if synced {
 		syncedInt = 1
 	}
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := s.writer.ExecContext(ctx, s.writer.Rebind(`
 		UPDATE conveyor_master_time_logs
 		SET blago_issue_id = CASE WHEN ? != '' THEN ? ELSE blago_issue_id END,
 		    stopped_at = ?,
@@ -562,6 +562,6 @@ func (s *Store) FinishMasterTimeLog(ctx context.Context, id, blagoIssueID, stopp
 		    note = ?,
 		    synced_to_blago = ?
 		WHERE id = ?
-	`, blagoIssueID, blagoIssueID, stoppedAt, minutes, note, syncedInt, id)
+	`), blagoIssueID, blagoIssueID, stoppedAt, minutes, note, syncedInt, id)
 	return err
 }

@@ -2,11 +2,16 @@ package conveyor
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/auth/httpmw"
 	"github.com/kandev/kandev/internal/events"
@@ -80,7 +85,11 @@ type LaunchIssueRequest struct {
 	AgentProfileID string   `json:"agent_profile_id"`
 	ReleaseID      string   `json:"release_id"`
 	StartAgent     *bool    `json:"start_agent"`
+	AutoReview     *bool    `json:"auto_review"`
 }
+
+// EpicReviewWorkflowName is the canonical BLAGODEV workflow for BMAD epics with automated code review.
+const EpicReviewWorkflowName = "Эпик (BMAD + Авто-ревью)"
 
 // LaunchResult returns the created or existing BLAGODEV task info.
 type LaunchResult struct {
@@ -144,7 +153,7 @@ func (b *BlagoBridge) LinkedTasksByBlagoIssue(ctx context.Context) map[string]Li
 	err := b.store.reader.SelectContext(ctx, &rows, `
 		SELECT id, COALESCE(identifier, '') AS identifier, COALESCE(external_id, '') AS external_id,
 		       COALESCE(state, '') AS state, COALESCE(workflow_id, '') AS workflow_id,
-		       COALESCE(title, '') AS title, COALESCE(updated_at, '') AS updated_at
+		       COALESCE(title, '') AS title, COALESCE(CAST(updated_at AS TEXT), '') AS updated_at
 		FROM tasks
 		WHERE external_id LIKE 'blago:%' AND archived_at IS NULL
 	`)
@@ -162,18 +171,33 @@ func (b *BlagoBridge) LinkedTasksByBlagoIssue(ctx context.Context) map[string]Li
 
 func (b *BlagoBridge) findExistingTaskByExternalID(ctx context.Context, externalID string) (*LinkedTaskSummary, error) {
 	var row LinkedTaskSummary
-	err := b.store.reader.GetContext(ctx, &row, `
+	err := b.store.reader.GetContext(ctx, &row, b.store.reader.Rebind(`
 		SELECT id, COALESCE(identifier, '') AS identifier, COALESCE(external_id, '') AS external_id,
 		       COALESCE(state, '') AS state, COALESCE(workflow_id, '') AS workflow_id,
-		       COALESCE(title, '') AS title, COALESCE(updated_at, '') AS updated_at
+		       COALESCE(title, '') AS title, COALESCE(CAST(updated_at AS TEXT), '') AS updated_at
 		FROM tasks
 		WHERE external_id = ? AND archived_at IS NULL
 		LIMIT 1
-	`, externalID)
+	`), externalID)
 	if err != nil {
 		return nil, err
 	}
 	return &row, nil
+}
+
+// freshExternalID returns baseExtID unless an archived task already holds it, in which case
+// it appends a nanosecond suffix so CreateTask does not silently return the archived task.
+func (b *BlagoBridge) freshExternalID(ctx context.Context, baseExtID string) string {
+	var archivedID string
+	err := b.store.reader.GetContext(ctx, &archivedID, b.store.reader.Rebind(`
+		SELECT id FROM tasks
+		WHERE external_id = ? AND archived_at IS NOT NULL
+		LIMIT 1
+	`), baseExtID)
+	if err == nil && archivedID != "" {
+		return fmt.Sprintf("%s:%d", baseExtID, time.Now().UTC().UnixNano())
+	}
+	return baseExtID
 }
 
 func (b *BlagoBridge) resolveDefaults(ctx context.Context, workspaceID, workflowID, agentProfileID string, repoIDs []string) (string, string, string, []taskservice.TaskRepositoryInput) {
@@ -204,6 +228,185 @@ func (b *BlagoBridge) resolveDefaults(ctx context.Context, workspaceID, workflow
 		}
 	}
 	return workspaceID, workflowID, agentProfileID, repos
+}
+
+func (b *BlagoBridge) resolveExactRoleProfileID(ctx context.Context, preferredRoles ...string) string {
+	cat, _ := b.ListCatalog(ctx)
+	for _, raw := range preferredRoles {
+		roleLower := strings.ToLower(strings.TrimSpace(raw))
+		if roleLower == "" {
+			continue
+		}
+		for _, p := range cat.AgentProfiles {
+			if strings.Contains(strings.ToLower(p.Name), roleLower) {
+				return p.ID
+			}
+		}
+	}
+	return ""
+}
+
+func (b *BlagoBridge) healWorkflowStepProfile(ctx context.Context, workflowID, stepName, targetProfileID string) {
+	var step struct {
+		ID             string `db:"id"`
+		AgentProfileID string `db:"agent_profile_id"`
+	}
+	stepErr := b.store.reader.GetContext(ctx, &step, b.store.reader.Rebind(`
+		SELECT id, COALESCE(agent_profile_id, '') AS agent_profile_id
+		FROM workflow_steps
+		WHERE workflow_id = ? AND name = ?
+		LIMIT 1
+	`), workflowID, stepName)
+	if stepErr != nil || step.ID == "" {
+		return
+	}
+	currentID := strings.TrimSpace(step.AgentProfileID)
+	needsRebind := currentID == ""
+	if !needsRebind {
+		var activeID string
+		pErr := b.store.reader.GetContext(ctx, &activeID, b.store.reader.Rebind(`
+			SELECT id FROM agent_profiles
+			WHERE id = ? AND deleted_at IS NULL AND COALESCE(enabled, 1) = 1
+			LIMIT 1
+		`), currentID)
+		if pErr != nil || activeID == "" {
+			needsRebind = true
+		}
+	}
+	if needsRebind && currentID != targetProfileID {
+		_, _ = b.store.writer.ExecContext(ctx, b.store.writer.Rebind(`
+			UPDATE workflow_steps SET agent_profile_id = ?, updated_at = ? WHERE id = ?
+		`), targetProfileID, time.Now().UTC(), step.ID)
+	}
+}
+
+// EnsureEpicReviewWorkflow creates (or reuses and self-heals) the dedicated BMAD Epic workflow
+// with In Progress bound to Developer and Auto-Review bound to Auditor (when present).
+//
+//nolint:funlen // Workflow, step definitions, and event wiring are created in one transaction.
+func (b *BlagoBridge) EnsureEpicReviewWorkflow(ctx context.Context, workspaceID string) (string, error) {
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return "", fmt.Errorf("conveyor: workspace_id is required")
+	}
+
+	devProfileID := b.resolveExactRoleProfileID(ctx, "разработчик", "dev")
+	auditorProfileID := b.resolveExactRoleProfileID(ctx, "аудитор")
+
+	var existingID string
+	err := b.store.reader.GetContext(ctx, &existingID, b.store.reader.Rebind(`
+		SELECT id FROM workflows
+		WHERE workspace_id = ? AND name = ? AND COALESCE(hidden, 0) = 0
+		ORDER BY created_at ASC
+		LIMIT 1
+	`), workspaceID, EpicReviewWorkflowName)
+	if err == nil && existingID != "" {
+		// Self-heal step bindings if unbound or if their previous profile was deleted/disabled.
+		b.healWorkflowStepProfile(ctx, existingID, "In Progress", devProfileID)
+		b.healWorkflowStepProfile(ctx, existingID, "Auto-Review", auditorProfileID)
+		return existingID, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+
+	now := time.Now().UTC()
+	wfID := uuid.NewString()
+	backlogID := uuid.NewString()
+	inProgressID := uuid.NewString()
+	autoReviewID := uuid.NewString()
+	humanReviewID := uuid.NewString()
+	doneID := uuid.NewString()
+
+	marshalEvents := func(v any) string {
+		raw, mErr := json.Marshal(v)
+		if mErr != nil {
+			return "{}"
+		}
+		return string(raw)
+	}
+
+	backlogEvents := marshalEvents(map[string]any{
+		"on_turn_start": []map[string]any{{"type": "move_to_next"}},
+	})
+	inProgressEvents := marshalEvents(map[string]any{
+		"on_enter":         []map[string]any{{"type": "auto_start_agent"}},
+		"on_turn_complete": []map[string]any{{"type": "move_to_step", "config": map[string]any{"step_id": autoReviewID}}},
+	})
+	autoReviewEvents := marshalEvents(map[string]any{
+		"on_enter":         []map[string]any{{"type": "auto_start_agent"}},
+		"on_turn_complete": []map[string]any{{"type": "move_to_step", "config": map[string]any{"step_id": humanReviewID}}},
+	})
+	humanReviewEvents := marshalEvents(map[string]any{
+		"on_turn_start": []map[string]any{{"type": "move_to_step", "config": map[string]any{"step_id": inProgressID}}},
+	})
+	doneEvents := marshalEvents(map[string]any{
+		"on_turn_start": []map[string]any{{"type": "move_to_step", "config": map[string]any{"step_id": inProgressID}}},
+	})
+
+	reviewPrompt := "Ты — независимый ревьюер эпика BMAD.\n\n" +
+		"1. Проверь git diff, архитектуру, граничные случаи и тесты (скиллы `bmad-code-review` и `bmad-review-edge-case-hunter`).\n" +
+		"2. Не правь код молча — зафиксируй найденные дефекты и риски с точными путями файлов и строками.\n" +
+		"3. Если всё чисто — дай краткое подтверждение готовности для Мастера.\n\n" +
+		"Контекст задачи:\n{{task_prompt}}"
+
+	tx, err := b.store.writer.BeginTxx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, tx.Rebind(`
+		INSERT INTO workflows (id, workspace_id, name, description, prompt, hidden, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+	`), wfID, workspaceID, EpicReviewWorkflowName,
+		"Воркфлоу для эпиков BMAD из PRD: разработка с явным сигналом готовности → автоматическое ревью агентом-аудитором → приёмка Мастером.",
+		"", now, now)
+	if err != nil {
+		return "", fmt.Errorf("conveyor: create epic review workflow: %w", err)
+	}
+
+	type stepSpec struct {
+		id         string
+		name       string
+		pos        int
+		color      string
+		prompt     string
+		events     string
+		isStart    int
+		showCmd    int
+		profileID  string
+		reqSignal  int
+		completeOn int
+	}
+	steps := []stepSpec{
+		{backlogID, "Backlog", 0, "bg-neutral-400", "", backlogEvents, 0, 0, "", 0, 0},
+		{inProgressID, "In Progress", 1, "bg-blue-500", "", inProgressEvents, 1, 1, devProfileID, 1, 0},
+		{autoReviewID, "Auto-Review", 2, "bg-purple-500", reviewPrompt, autoReviewEvents, 0, 1, auditorProfileID, 0, 0},
+		{humanReviewID, "Human Review", 3, "bg-yellow-500", "", humanReviewEvents, 0, 1, "", 0, 0},
+		{doneID, "Done", 4, "bg-green-500", "", doneEvents, 0, 0, "", 0, 1},
+	}
+
+	for _, st := range steps {
+		_, err = tx.ExecContext(ctx, tx.Rebind(`
+			INSERT INTO workflow_steps (
+				id, workflow_id, name, position, color, prompt, events,
+				allow_manual_move, is_start_step, show_in_command_panel,
+				agent_profile_id, profile_session_start_policy, profile_session_end_policy,
+				stage_type, auto_advance_requires_signal, cancel_triggers_turn_complete,
+				complete_task_on_enter, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'reuse', 'park', 'custom', ?, 0, ?, ?, ?)
+		`), st.id, wfID, st.name, st.pos, st.color, st.prompt, st.events,
+			st.isStart, st.showCmd, st.profileID, st.reqSignal, st.completeOn, now, now)
+		if err != nil {
+			return "", fmt.Errorf("conveyor: create epic review step %s: %w", st.name, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return wfID, nil
 }
 
 // LaunchIssue creates (or reuses) a native BLAGODEV task in TASKS for a Blagorost issue.
@@ -255,12 +458,25 @@ func (b *BlagoBridge) LaunchIssue(ctx context.Context, issueID string, req Launc
 		}
 	}
 
-	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, req.WorkspaceID, req.WorkflowID, req.AgentProfileID, repoIDs)
+	reqProfileID := req.AgentProfileID
+	if strings.TrimSpace(reqProfileID) == "" {
+		reqProfileID = b.resolveExactRoleProfileID(ctx, "разработчик", "dev")
+	}
+	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, req.WorkspaceID, req.WorkflowID, reqProfileID, repoIDs)
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
 	}
 	if len(repos) == 0 {
 		return nil, fmt.Errorf("сначала выберите репозиторий компонента (кнопка «Репозитории» в шапке)")
+	}
+	if req.AutoReview != nil && *req.AutoReview {
+		epicWF, wfErr := b.EnsureEpicReviewWorkflow(ctx, wsID)
+		if wfErr != nil {
+			return nil, fmt.Errorf("conveyor: ensure epic review workflow: %w", wfErr)
+		}
+		if epicWF != "" {
+			wfID = epicWF
+		}
 	}
 
 	blagoUser := b.CurrentUserBlagoUsername(ctx)
@@ -346,6 +562,9 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 		}, nil
 	}
 
+	if strings.TrimSpace(agentProfileID) == "" {
+		agentProfileID = b.resolveExactRoleProfileID(ctx, "оркестратор")
+	}
 	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, workspaceID, workflowID, agentProfileID, comp.RepoIDs)
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
@@ -361,9 +580,9 @@ func (b *BlagoBridge) LaunchComponentOrchestrator(ctx context.Context, component
 			"1. У тебя подключён встроенный MCP-сервер `blago` (`/mcp/blago`): используй `blago_get_component`, `blago_search_artifacts`, `blago_read_artifact`, `blago_save_artifact`, `blago_query_project_chat`, `blago_list_project_meetings`.\n"+
 			"2. Для управления релизами и задачами вызывай `blago_create_release`, `blago_create_issue_in_release`, `blago_advance_release_stage`, `blago_launch_issue`.\n"+
 			"3. Поддерживай методологию BMAD (`bmad-create-prd`, `bmad-create-architecture`, `bmad-create-ux-design`, `bmad-create-epics-and-stories`, `doc-shoot`). Любая фаза опциональна — действуй по запросу Мастера.\n"+
-			"4. **Жёсткое правило стендов:** работай прямо на поднятых дев-стендах. Не поднимай дубли Docker-стеков в изолированных worktree.\n"+
-			"5. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`.\n"+
-			"6. **Жёсткое правило PR перед CI и Аудитом:** перед переходом с этапа «Дев» на этап «CI / Тесты» создай релизный PR в репозитории компонента и привяжи его URL через MCP `blago_attach_pr` (`kind: \"release\"`). Без привязанного PR переход на CI заблокирован.",
+			"4. **Жёсткое правило стендов и сборок:** работай прямо на поднятых дев-стендах (не поднимай дубли Docker-стеков). Тяжёлые сборки и тесты локально на дев-сервере НЕ запускай — отделяем машину разработки от раннеров.\n"+
+			"5. **Стандарт веток, PR и CI:** все изменения веди в отдельной ветке (не пушь напрямую в `main`/`dev`). Пушь ветку на удалённый репозиторий, открывай PR, привязывай его через MCP `blago_attach_pr` (`kind: \"release\"`) и доводи быстрые CI-чеки на раннерах GitHub Actions (`gh pr checks` / ветка `ci/tests`) до зелёного. Если в репозитории ещё нет CI workflow — организуй его по стандарту `mono`.\n"+
+			"6. Когда Мастер просит сделать релиз или фикс — создавай релиз/задачи в Благоросте и отправляй их в активный цех `TASKS` через `blago_launch_issue`. Без привязанного PR переход с этапа «Дев» дальше заблокирован.",
 		comp.BlagoID, comp.Title, comp.ProjectBlagoID, comp.Description,
 	)
 
@@ -427,11 +646,31 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 		"audit": {"Аудит и правки", "bmad-code-review", "Проведи аудит кода и пограничных случаев перед релизом (скиллы `bmad-code-review` и `bmad-review-edge-case-hunter`), зафиксируй дефекты и внеси правки."},
 		"docs":  {"Документация", "doc-shoot", "Сними актуальные скриншоты и обнови пользовательскую документацию для компонента."},
 	}
-	spec, ok := phaseTitles[strings.ToLower(strings.TrimSpace(phase))]
+	phaseKey := strings.ToLower(strings.TrimSpace(phase))
+	spec, ok := phaseTitles[phaseKey]
 	if !ok {
 		return nil, fmt.Errorf("conveyor: unknown BMAD phase %q", phase)
 	}
 
+	extID := fmt.Sprintf("conveyor:bmad:%s:%s", comp.BlagoID, phaseKey)
+	if existing, err := b.findExistingTaskByExternalID(ctx, extID); err == nil && existing != nil {
+		return &LaunchResult{
+			TaskID:     existing.TaskID,
+			Identifier: existing.Identifier,
+			ExternalID: extID,
+			State:      existing.State,
+			URL:        "/tasks/" + existing.TaskID,
+			Reused:     true,
+		}, nil
+	}
+
+	if strings.TrimSpace(agentProfileID) == "" {
+		if phaseKey == "audit" {
+			agentProfileID = b.resolveExactRoleProfileID(ctx, "аудитор")
+		} else {
+			agentProfileID = b.resolveExactRoleProfileID(ctx, "аналитик", "prd")
+		}
+	}
 	wsID, wfID, profileID, repos := b.resolveDefaults(ctx, workspaceID, workflowID, agentProfileID, comp.RepoIDs)
 	if wsID == "" {
 		return nil, fmt.Errorf("conveyor: no workspace available in BLAGODEV")
@@ -446,7 +685,7 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 	)
 
 	meta := map[string]interface{}{
-		"conveyor_bmad_phase": phase,
+		"conveyor_bmad_phase": phaseKey,
 		"blago_component_id":  comp.BlagoID,
 		"blago_project_id":    comp.ProjectBlagoID,
 	}
@@ -455,6 +694,7 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 	}
 
 	authCtx := authn.WithIdentity(ctx, httpmw.SyntheticIdentity())
+	createExtID := b.freshExternalID(ctx, extID)
 	created, err := deps.TaskSvc.CreateTask(authCtx, &taskservice.CreateTaskRequest{
 		WorkspaceID:  wsID,
 		WorkflowID:   wfID,
@@ -464,6 +704,7 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 		Repositories: repos,
 		Metadata:     meta,
 		StartAgent:   true,
+		ExternalID:   createExtID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("conveyor: create BMAD phase task: %w", err)
@@ -473,6 +714,7 @@ func (b *BlagoBridge) LaunchBMADPhase(ctx context.Context, componentID, phase, w
 	return &LaunchResult{
 		TaskID:     created.Task.ID,
 		Identifier: created.Task.Identifier,
+		ExternalID: createExtID,
 		State:      string(created.Task.State),
 		URL:        "/tasks/" + created.Task.ID,
 		Reused:     false,

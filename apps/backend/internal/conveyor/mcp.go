@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -30,6 +31,32 @@ func NewBlagoMCPHandler(bridge *BlagoBridge) http.Handler {
 		server.WithEndpointPath("/mcp/blago"),
 		server.WithStateLess(true),
 	)
+}
+
+func extractSearchSnippet(text, lowerQ string) (string, bool) {
+	lower := strings.ToLower(text)
+	idx := strings.Index(lower, lowerQ)
+	if idx < 0 {
+		return "", false
+	}
+	start := idx - 120
+	if start < 0 {
+		start = 0
+	}
+	end := idx + len(lowerQ) + 180
+	if end > len(lower) {
+		end = len(lower)
+	}
+	for start > 0 && !utf8.RuneStart(lower[start]) {
+		start--
+	}
+	for end < len(lower) && !utf8.RuneStart(lower[end]) {
+		end++
+	}
+	if len(lower) == len(text) {
+		return strings.TrimSpace(text[start:end]), true
+	}
+	return strings.TrimSpace(lower[start:end]), true
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, error) {
@@ -135,19 +162,7 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 				bodyMatch := false
 				if a.FilePath != "" {
 					if raw, rerr := os.ReadFile(a.FilePath); rerr == nil {
-						text := string(raw)
-						if idx := strings.Index(strings.ToLower(text), lowerQ); idx >= 0 {
-							bodyMatch = true
-							start := idx - 120
-							if start < 0 {
-								start = 0
-							}
-							end := idx + len(lowerQ) + 180
-							if end > len(text) {
-								end = len(text)
-							}
-							snippet = strings.TrimSpace(text[start:end])
-						}
+						snippet, bodyMatch = extractSearchSnippet(string(raw), lowerQ)
 					}
 				}
 				if metaMatch || bodyMatch {
@@ -344,14 +359,21 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 			}
 			desc := req.GetString("description", "")
 			releaseID := strings.TrimSpace(req.GetString("release_id", ""))
-			if bridge.Transport() == nil {
+			transport, _ := bridge.TransportForContext(ctx)
+			if transport == nil {
 				return mcp.NewToolResultError("blago transport unavailable"), nil
 			}
-			out, err := bridge.Transport().CreateIssue(ctx, strings.TrimSpace(compID), strings.TrimSpace(title), desc)
+			out, err := transport.CreateIssue(ctx, strings.TrimSpace(compID), strings.TrimSpace(title), desc)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			_ = bridge.ScanAndSync(ctx)
+			if acc := bridge.CurrentUserBlagoAccount(ctx); acc != nil && acc.IsIsolated() {
+				if snap, serr := ScanBlagoDir(acc.BlagoDir); serr == nil {
+					bridge.mergeSnapshot(snap)
+				}
+			} else {
+				_ = bridge.ScanAndSync(ctx)
+			}
 			// Find newly created issue by matching title in component
 			var createdIssue *BlagoIssue
 			for _, iss := range bridge.ListIssues("", strings.TrimSpace(compID)) {
@@ -408,6 +430,7 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 			mcp.WithString("workflow_id", mcp.Description("Optional BLAGODEV workflow ID.")),
 			mcp.WithString("agent_profile_id", mcp.Description("Optional BLAGODEV agent profile ID.")),
 			mcp.WithString("release_id", mcp.Description("Optional Release ID to link this task to.")),
+			mcp.WithBoolean("auto_review", mcp.Description("Use the BMAD Epic workflow with automated Auto-Review step on Review transition (recommended for PRD epics).")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			issueID, err := req.RequireString("issue_id")
@@ -418,11 +441,13 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 			if r := strings.TrimSpace(req.GetString("repository_id", "")); r != "" {
 				repoIDs = []string{r}
 			}
+			autoReview := req.GetBool("auto_review", false)
 			res, err := bridge.LaunchIssue(ctx, issueID, LaunchIssueRequest{
 				RepositoryIDs:  repoIDs,
 				WorkflowID:     strings.TrimSpace(req.GetString("workflow_id", "")),
 				AgentProfileID: strings.TrimSpace(req.GetString("agent_profile_id", "")),
 				ReleaseID:      strings.TrimSpace(req.GetString("release_id", "")),
+				AutoReview:     &autoReview,
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -434,7 +459,7 @@ func registerBlagoMCPTools(mcpSrv *server.MCPServer, bridge *BlagoBridge) {
 	// 12. blago_get_pipeline_state
 	mcpSrv.AddTool(
 		mcp.NewTool("blago_get_pipeline_state",
-			mcp.WithDescription("Get the current delivery pipeline state machine for a component: current strict stage (prep, dev, audit, docs, testnet, approval, prod, done), optional prep checkboxes, docs_required, audit_round, gate_status, and history."),
+			mcp.WithDescription("Get the current delivery pipeline state machine for a component: current strict stage (prep, dev, ci, audit, docs, testnet, approval, prod, retro, done), optional prep checkboxes, stage toggles (blackbox_required, docs_required, testnet_required, approval_required), stage_tasks, audit_round, gate_status, and history."),
 			mcp.WithString("component_id", mcp.Required(), mcp.Description("Blagorost component ID.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

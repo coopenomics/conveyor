@@ -93,9 +93,7 @@ const ThreadsPageClient = lazy(() =>
   })),
 );
 const EMPTY_REPOSITORIES: Repository[] = [];
-const ConveyorView = lazy(() =>
-  import("./conveyor").then((m) => ({ default: m.ConveyorView })),
-);
+const ConveyorView = lazy(() => import("./conveyor").then((m) => ({ default: m.ConveyorView })));
 const EMPTY_TASKS_METADATA: TasksListMetadataReady = { workflows: false, repositories: false };
 const READY_TASKS_METADATA: TasksListMetadataReady = { workflows: true, repositories: true };
 
@@ -392,6 +390,12 @@ function useTasksBootPage(route: SpaRoute, tasksPage: BootRouteData["tasksPage"]
   return bootPage.current;
 }
 
+function isAuthRoute(
+  route: SpaRoute,
+): route is Extract<SpaRoute, { kind: "login" | "setup" | "invite" }> {
+  return route.kind === "login" || route.kind === "setup" || route.kind === "invite";
+}
+
 function StandardSpaRoutes({
   route,
   routeData,
@@ -406,7 +410,7 @@ function StandardSpaRoutes({
   // Reaching /login, /setup, or /invite here means the pre-auth gate in
   // main.tsx already decided the app shell should render (authenticated, or
   // auth disabled) — those paths are stale, so bounce to the kanban home.
-  if (route.kind === "login" || route.kind === "setup" || route.kind === "invite") {
+  if (isAuthRoute(route)) {
     return <AuthRouteRedirect />;
   }
   if (route.kind === "conveyor") {

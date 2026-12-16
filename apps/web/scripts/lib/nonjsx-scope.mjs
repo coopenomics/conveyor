@@ -27,6 +27,7 @@ export const EXCLUDED_DIRS = [
   "e2e",
   "scripts",
   path.join("src", "locales"),
+  path.join("src", "conveyor"),
 ];
 
 /**

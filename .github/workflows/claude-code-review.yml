@@ -16,13 +16,9 @@ name: Claude Code Review
 # resolved. A read-only admission step skips later pushes once any retained run
 # has started the review action. Later reviews are requested by commenting
 # `@claude review` on the PR.
+# Disabled for coopenomics/conveyor: code review is orchestrated locally via BLAGODEV.
 on:
-  pull_request:
-    types: [opened, synchronize]
-  pull_request_target:
-    # `labeled` lets a maintainer approve the initial review of an untrusted
-    # fork by applying `safe-to-review`. Pushes never trigger another review.
-    types: [opened, labeled]
+  workflow_dispatch:
 
 concurrency:
   group: claude-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}

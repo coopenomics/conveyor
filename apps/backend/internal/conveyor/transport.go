@@ -31,10 +31,10 @@ type CLITransport struct {
 	blagoBin string
 	workDir  string
 
-	queue     chan queuedOp
-	stopOnce  sync.Once
-	stopCh    chan struct{}
-	wg        sync.WaitGroup
+	queue    chan queuedOp
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
 }
 
 // NewCLITransport creates and starts a serialized FIFO CLI transport.
@@ -90,6 +90,8 @@ func (t *CLITransport) enqueue(ctx context.Context, fn func(context.Context) err
 	select {
 	case err := <-done:
 		return err
+	case <-t.stopCh:
+		return fmt.Errorf("conveyor: blago transport closed")
 	case <-ctx.Done():
 		return ctx.Err()
 	}

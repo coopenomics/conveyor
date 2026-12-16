@@ -14,6 +14,7 @@ import {
   IconShieldCheck,
   IconX,
 } from "@tabler/icons-react";
+import { linkToTask } from "@/lib/links";
 import { useRouter } from "@/lib/routing/client-router";
 import {
   type ConveyorPipeline,
@@ -28,7 +29,7 @@ import {
 export const PIPELINE_STEPS: { id: PipelineStage; label: string; short: string }[] = [
   { id: "prep", label: "Проектирование", short: "Проект." },
   { id: "dev", label: "Производство (Дев)", short: "Дев" },
-  { id: "ci", label: "CI / Тесты", short: "CI" },
+  { id: "ci", label: "Blackbox", short: "Blackbox" },
   { id: "audit", label: "Аудит и правки", short: "Аудит" },
   { id: "docs", label: "Документация", short: "Доки" },
   { id: "testnet", label: "Тестнет", short: "Тестнет" },
@@ -53,6 +54,44 @@ export function stageLabel(stage: string): string {
   return PIPELINE_STEPS.find((s) => s.id === stage)?.label ?? stage;
 }
 
+function isStageSkipped(stage: PipelineStage, pipeline: ConveyorPipeline): boolean {
+  if (stage === "ci") return !(pipeline.blackbox_required ?? true);
+  if (stage === "docs") return !pipeline.docs_required;
+  if (stage === "testnet") return !(pipeline.testnet_required ?? true);
+  if (stage === "approval") return !(pipeline.approval_required ?? true);
+  return false;
+}
+
+function nextForwardStage(from: PipelineStage, pipeline: ConveyorPipeline): PipelineStage {
+  const afterDocs = (): PipelineStage => {
+    if (pipeline.testnet_required ?? true) return "testnet";
+    if (pipeline.approval_required ?? true) return "approval";
+    return "prod";
+  };
+  switch (from) {
+    case "prep":
+      return "dev";
+    case "dev":
+      return (pipeline.blackbox_required ?? true) ? "ci" : "audit";
+    case "ci":
+      return "audit";
+    case "audit":
+      return pipeline.docs_required ? "docs" : afterDocs();
+    case "docs":
+      return afterDocs();
+    case "testnet":
+      return (pipeline.approval_required ?? true) ? "approval" : "prod";
+    case "approval":
+      return "prod";
+    case "prod":
+      return "retro";
+    case "retro":
+      return "done";
+    default:
+      return "done";
+  }
+}
+
 /** Compact visual progress bar with green fill and stage ticks (reusable in Dashboard cards). */
 export function MiniPipelineProgress({ pipeline }: { pipeline: ConveyorPipeline }) {
   const currentIdx = Math.max(
@@ -71,9 +110,9 @@ export function MiniPipelineProgress({ pipeline }: { pipeline: ConveyorPipeline 
           style={{ width: `${Math.max(pct, 6)}%` }}
         />
       </div>
-      <div className="mt-1.5 flex items-center justify-between text-[10px] text-muted-foreground">
+      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
         {PIPELINE_STEPS.map((st, idx) => {
-          const isSkipped = st.id === "docs" && !pipeline.docs_required;
+          const isSkipped = isStageSkipped(st.id, pipeline);
           const isCurrent = idx === currentIdx;
           const isPassed = idx < currentIdx && !isSkipped;
           return (
@@ -113,7 +152,9 @@ export function PipelineBar({
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  const [openDrawer, setOpenDrawer] = useState<"none" | "prep" | "prs" | "history" | "reject">("none");
+  const [openDrawer, setOpenDrawer] = useState<"none" | "prep" | "prs" | "history" | "reject">(
+    "none",
+  );
   const [rejectReason, setRejectReason] = useState("");
   const [prUrl, setPrUrl] = useState("");
   const [prKind, setPrKind] = useState<"release" | "fix">("release");
@@ -123,7 +164,10 @@ export function PipelineBar({
     PIPELINE_STEPS.findIndex((s) => s.id === pipeline.stage),
   );
   const pct = Math.round((currentIdx / (PIPELINE_STEPS.length - 1)) * 100);
-  const nextStageAfterAudit: PipelineStage = pipeline.docs_required ? "docs" : "testnet";
+  const nextStageAfterDev = nextForwardStage("dev", pipeline);
+  const nextStageAfterAudit = nextForwardStage("audit", pipeline);
+  const nextStageAfterDocs = nextForwardStage("docs", pipeline);
+  const nextStageAfterTestnet = nextForwardStage("testnet", pipeline);
   const prepDoneCount = PREP_ITEMS.filter((i) => pipeline[i.key] === "done").length;
 
   const toggleDrawer = (name: "prep" | "prs" | "history" | "reject") => {
@@ -171,13 +215,47 @@ export function PipelineBar({
     }
   };
 
-  const handleTransition = async (target: PipelineStage, runAutomation = true, note = "") => {
+  const handleToggleTestnet = async () => {
+    setBusy(true);
+    try {
+      const res = await updatePipelineOptions(pipeline.component_blago_id, {
+        testnet_required: !(pipeline.testnet_required ?? true),
+      });
+      onUpdated(res.pipeline);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Не удалось обновить настройку Тестнета");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleApproval = async () => {
+    setBusy(true);
+    try {
+      const res = await updatePipelineOptions(pipeline.component_blago_id, {
+        approval_required: !(pipeline.approval_required ?? true),
+      });
+      onUpdated(res.pipeline);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Не удалось обновить настройку Одобрения");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTransition = async (
+    target: PipelineStage,
+    runAutomation = true,
+    note = "",
+    forceNewTask = false,
+  ) => {
     setBusy(true);
     try {
       const res = await transitionPipeline(pipeline.component_blago_id, {
         target_stage: target,
         run_automation: runAutomation,
         note,
+        force_new_task: forceNewTask,
       });
       onUpdated(res.pipeline);
     } catch (err) {
@@ -252,7 +330,7 @@ export function PipelineBar({
           </div>
           <div className="mt-1.5 flex items-center justify-between gap-1">
             {PIPELINE_STEPS.map((st, idx) => {
-              const isSkipped = st.id === "docs" && !pipeline.docs_required;
+              const isSkipped = isStageSkipped(st.id, pipeline);
               const isCurrent = idx === currentIdx;
               const isPassed = idx < currentIdx && !isSkipped;
               return (
@@ -285,7 +363,9 @@ export function PipelineBar({
                   />
                   <span className="truncate">
                     {st.short}
-                    {st.id === "audit" && pipeline.audit_round > 0 ? ` #${pipeline.audit_round}` : ""}
+                    {st.id === "audit" && pipeline.audit_round > 0
+                      ? ` #${pipeline.audit_round}`
+                      : ""}
                   </span>
                 </div>
               );
@@ -342,7 +422,7 @@ export function PipelineBar({
               onClick={() =>
                 onOpenAgentTask
                   ? onOpenAgentTask(pipeline.active_task_id)
-                  : router.push(`/tasks/${pipeline.active_task_id}`)
+                  : router.push(linkToTask(pipeline.active_task_id))
               }
               className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-500 hover:bg-emerald-500/20"
             >
@@ -391,11 +471,17 @@ export function PipelineBar({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleTransition("ci", true, "Отправлено в CI / Тесты")}
+              onClick={() =>
+                void handleTransition(
+                  nextStageAfterDev,
+                  true,
+                  nextStageAfterDev === "ci" ? "Отправлено на Blackbox" : "Отправлено на аудит",
+                )
+              }
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
               <IconArrowRight className="h-3.5 w-3.5" />
-              <span>В CI / Тесты</span>
+              <span>{nextStageAfterDev === "ci" ? "На Blackbox" : "На Аудит"}</span>
             </button>
           )}
 
@@ -404,8 +490,8 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("ci", true, "Повторный запуск CI")}
-                title="Перезапустить этап CI / Тесты"
+                onClick={() => void handleTransition("ci", true, "Повторный запуск Blackbox", true)}
+                title="Перезапустить этап Blackbox (новая сессия)"
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
               >
                 <IconRefresh className="h-3.5 w-3.5" />
@@ -413,7 +499,7 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("dev", false, "Возврат из CI в Дев")}
+                onClick={() => void handleTransition("dev", false, "Возврат с Blackbox в Дев")}
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
               >
                 <IconArrowBackUp className="h-3.5 w-3.5" />
@@ -422,7 +508,9 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("audit", true, "CI зелёный — передано на аудит")}
+                onClick={() =>
+                  void handleTransition("audit", true, "Blackbox зелёный: передано на аудит")
+                }
                 className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
               >
                 <IconArrowRight className="h-3.5 w-3.5" />
@@ -436,8 +524,8 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("audit", true, "Повторный аудит")}
-                title="Запустить повторный аудит"
+                onClick={() => void handleTransition("audit", true, "Повторный аудит", true)}
+                title="Запустить новый раунд аудита (новая сессия)"
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
               >
                 <IconRefresh className="h-3.5 w-3.5" />
@@ -454,7 +542,13 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition(nextStageAfterAudit, true, "Аудит пройден")}
+                onClick={() =>
+                  void handleTransition(
+                    nextStageAfterAudit,
+                    nextStageAfterAudit !== "approval",
+                    "Аудит пройден",
+                  )
+                }
                 className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
               >
                 <IconArrowRight className="h-3.5 w-3.5" />
@@ -467,11 +561,17 @@ export function PipelineBar({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleTransition("testnet", true, "Документация готова")}
+              onClick={() =>
+                void handleTransition(
+                  nextStageAfterDocs,
+                  nextStageAfterDocs !== "approval",
+                  "Документация готова",
+                )
+              }
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
               <IconArrowRight className="h-3.5 w-3.5" />
-              <span>В Тестнет</span>
+              <span>{stageLabel(nextStageAfterDocs)}</span>
             </button>
           )}
 
@@ -489,11 +589,31 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("approval", false, "Тестнет пройден, ждёт одобрения на Прод")}
-                className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                onClick={() =>
+                  void handleTransition(
+                    nextStageAfterTestnet,
+                    nextStageAfterTestnet !== "approval",
+                    nextStageAfterTestnet === "approval"
+                      ? "Тестнет пройден, ждёт одобрения на Прод"
+                      : "Тестнет пройден: выкладка в Продакшн",
+                  )
+                }
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 ${
+                  nextStageAfterTestnet === "approval"
+                    ? "bg-amber-600"
+                    : "bg-primary text-primary-foreground"
+                }`}
               >
-                <IconShieldCheck className="h-3.5 w-3.5" />
-                <span>На одобрение</span>
+                {nextStageAfterTestnet === "approval" ? (
+                  <IconShieldCheck className="h-3.5 w-3.5" />
+                ) : (
+                  <IconArrowRight className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {nextStageAfterTestnet === "approval"
+                    ? "На одобрение"
+                    : stageLabel(nextStageAfterTestnet)}
+                </span>
               </button>
             </>
           )}
@@ -502,7 +622,9 @@ export function PipelineBar({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleTransition("retro", false, "Релиз выкачен в Продакшн — передано на Ретро")}
+              onClick={() =>
+                void handleTransition("retro", false, "Релиз выкачен в Продакшн: передано на Ретро")
+              }
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
               <IconArrowRight className="h-3.5 w-3.5" />
@@ -515,7 +637,9 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("dev", false, "Новый релиз / доработка после Ретро")}
+                onClick={() =>
+                  void handleTransition("dev", false, "Новый релиз / доработка после Ретро")
+                }
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50"
               >
                 <IconArrowBackUp className="h-3.5 w-3.5" />
@@ -524,7 +648,9 @@ export function PipelineBar({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleTransition("done", false, "Компонент завершён и готов к приёмке")}
+                onClick={() =>
+                  void handleTransition("done", false, "Компонент завершён и готов к приёмке")
+                }
                 className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
                 <IconCheck className="h-3.5 w-3.5" />
@@ -561,7 +687,9 @@ export function PipelineBar({
                 <div
                   key={item.key}
                   className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 ${
-                    done ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-500" : "border-border"
+                    done
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-500"
+                      : "border-border"
                   }`}
                 >
                   <label className="flex cursor-pointer items-center gap-1.5">
@@ -586,26 +714,60 @@ export function PipelineBar({
               );
             })}
           </div>
-          <div className="flex items-center gap-3">
-            <label className="flex cursor-pointer items-center gap-1.5" title="Запускать полный внешний Blackbox workflow на этапе CI / Тесты">
+          <div className="flex flex-wrap items-center gap-3">
+            <label
+              className="flex cursor-pointer items-center gap-1.5"
+              title="Включить отдельный этап внешнего Blackbox workflow после Дев"
+            >
               <input
                 type="checkbox"
                 checked={pipeline.blackbox_required ?? true}
                 disabled={busy}
                 onChange={() => void handleToggleBlackbox()}
               />
-              <span>Blackbox CI</span>
+              <span>Blackbox</span>
             </label>
-            <label className="flex cursor-pointer items-center gap-1.5">
+            <label
+              className="flex cursor-pointer items-center gap-1.5"
+              title="Включить этап Документация после Аудита"
+            >
               <input
                 type="checkbox"
                 checked={pipeline.docs_required}
                 disabled={busy}
                 onChange={() => void handleToggleDocs()}
               />
-              <span>Документация обязательна</span>
+              <span>Документация</span>
             </label>
-            <button type="button" onClick={() => setOpenDrawer("none")} className="text-muted-foreground hover:text-foreground">
+            <label
+              className="flex cursor-pointer items-center gap-1.5"
+              title="Включить этап выкладки на Тестнет"
+            >
+              <input
+                type="checkbox"
+                checked={pipeline.testnet_required ?? true}
+                disabled={busy}
+                onChange={() => void handleToggleTestnet()}
+              />
+              <span>Тестнет</span>
+            </label>
+            <label
+              className="flex cursor-pointer items-center gap-1.5"
+              title="Требовать ручное одобрение Мастера перед выкладкой в Продакшн"
+            >
+              <input
+                type="checkbox"
+                checked={pipeline.approval_required ?? true}
+                disabled={busy}
+                onChange={() => void handleToggleApproval()}
+              />
+              <span>Одобрение</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => setOpenDrawer("none")}
+              className="text-muted-foreground hover:text-foreground"
+            >
               <IconX className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -616,7 +778,9 @@ export function PipelineBar({
       {openDrawer === "prs" && (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
-            {(pipeline.prs ?? []).length === 0 && <span className="text-muted-foreground">PR пока не привязаны.</span>}
+            {(pipeline.prs ?? []).length === 0 && (
+              <span className="text-muted-foreground">PR пока не привязаны.</span>
+            )}
             {(pipeline.prs ?? []).map((pr, i) => (
               <a
                 key={i}
@@ -630,7 +794,9 @@ export function PipelineBar({
                 }`}
               >
                 <span className="text-[9px] font-semibold uppercase">{pr.kind}</span>
-                <span className="max-w-[220px] truncate">{pr.title || pr.url.replace(/^https?:\/\//, "")}</span>
+                <span className="max-w-[220px] truncate">
+                  {pr.title || pr.url.replace(/^https?:\/\//, "")}
+                </span>
               </a>
             ))}
           </div>
@@ -662,7 +828,11 @@ export function PipelineBar({
               <IconPlus className="h-3 w-3" />
               <span>Привязать</span>
             </button>
-            <button type="button" onClick={() => setOpenDrawer("none")} className="text-muted-foreground hover:text-foreground">
+            <button
+              type="button"
+              onClick={() => setOpenDrawer("none")}
+              className="text-muted-foreground hover:text-foreground"
+            >
               <IconX className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -674,7 +844,11 @@ export function PipelineBar({
         <div className="mt-2.5 rounded-md border border-border bg-background p-2.5 text-xs">
           <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
             <span>Журнал переходов ({pipeline.history?.length ?? 0})</span>
-            <button type="button" onClick={() => setOpenDrawer("none")} className="hover:text-foreground">
+            <button
+              type="button"
+              onClick={() => setOpenDrawer("none")}
+              className="hover:text-foreground"
+            >
               <IconX className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -687,7 +861,7 @@ export function PipelineBar({
                   {h.from_stage ? `${stageLabel(h.from_stage)} → ` : ""}
                   {stageLabel(h.to_stage || "")}
                 </span>
-                {h.note && <span>— {h.note}</span>}
+                {h.note && <span>- {h.note}</span>}
               </div>
             ))}
           </div>
@@ -720,7 +894,11 @@ export function PipelineBar({
           >
             На повторный Аудит
           </button>
-          <button type="button" onClick={() => setOpenDrawer("none")} className="text-muted-foreground hover:text-foreground">
+          <button
+            type="button"
+            onClick={() => setOpenDrawer("none")}
+            className="text-muted-foreground hover:text-foreground"
+          >
             <IconX className="h-3.5 w-3.5" />
           </button>
         </div>
