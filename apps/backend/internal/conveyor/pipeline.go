@@ -785,6 +785,7 @@ func (b *BlagoBridge) AttachPipelinePR(ctx context.Context, componentID string, 
 
 // triggerStageAutomation automatically starts the stage-specific BLAGODEV agent on first stage entry
 // (or when explicitly forced). Subsequent entries reuse the existing stage task via findExistingStageTaskID.
+//
 //nolint:cyclop // One switch builds the stage-specific prompt and agent role for each pipeline stage.
 func (b *BlagoBridge) triggerStageAutomation(ctx context.Context, comp *Component, p *Pipeline, stage PipelineStage, forceNew bool) (string, error) {
 	deps := b.runtimeDeps()
