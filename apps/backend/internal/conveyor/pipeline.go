@@ -83,6 +83,8 @@ type Pipeline struct {
 	EnabledStages      []string               `db:"-" json:"enabled_stages"`
 	OrchestratorTaskID string                 `db:"orchestrator_task_id" json:"orchestrator_task_id"`
 	StageContextDirty  bool                   `db:"stage_context_dirty" json:"stage_context_dirty"`
+	StageDoneJSON      string                 `db:"stage_done_json" json:"-"`
+	StageDone          map[string]bool        `db:"-" json:"stage_done"`
 	AuditRound         int                    `db:"audit_round" json:"audit_round"`
 	PendingTargetStage string                 `db:"pending_target_stage" json:"pending_target_stage"`
 	PendingSummary     string                 `db:"pending_summary" json:"pending_summary"`
@@ -173,6 +175,35 @@ func encodeStageTasks(m map[string]string) string {
 		return "{}"
 	}
 	b, err := json.Marshal(m)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func decodeStageDone(raw string) map[string]bool {
+	out := make(map[string]bool)
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	var parsed map[string]bool
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return out
+	}
+	for k, v := range parsed {
+		out[strings.TrimSpace(k)] = v
+	}
+	return out
+}
+
+func encodeStageDone(m map[string]bool) string {
+	clean := make(map[string]bool, len(m))
+	for k, v := range m {
+		if strings.TrimSpace(k) != "" {
+			clean[strings.TrimSpace(k)] = v
+		}
+	}
+	b, err := json.Marshal(clean)
 	if err != nil {
 		return "{}"
 	}
@@ -308,6 +339,29 @@ func (p *Pipeline) syncEnabledStages() map[string]bool {
 			ordered = append(ordered, k)
 		}
 	}
+	if patch.StageDone != nil {
+		if p.StageDone == nil {
+			p.StageDone = map[string]bool{}
+		}
+		for k, v := range *patch.StageDone {
+			p.StageDone[strings.TrimSpace(k)] = v
+		}
+	}
+	// Prep readiness is mirrored into stage_done so every stage shows one ✓ state.
+	syncPrepDone := func(status, key string) {
+		if p.StageDone == nil {
+			p.StageDone = map[string]bool{}
+		}
+		if status == "done" {
+			p.StageDone[key] = true
+		} else if status != "disabled" {
+			p.StageDone[key] = false
+		}
+	}
+	syncPrepDone(p.PrepPRD, "prd")
+	syncPrepDone(p.PrepArch, "arch")
+	syncPrepDone(p.PrepUX, "ux")
+	syncPrepDone(p.PrepEpics, "epics")
 	p.EnabledStages = ordered
 	p.EnabledStagesJSON = encodeEnabledStages(ordered)
 	p.BlackboxRequired = set["ci"]
@@ -327,10 +381,21 @@ func (p *Pipeline) stageEnabled(stage PipelineStage) bool {
 	return p.syncEnabledStages()[string(stage)]
 }
 
-func (s *Store) hydratePipeline(p *Pipeline) {
+func (s *Store) hydratePipeline(ctx context.Context, p *Pipeline) {
 	p.History = decodeHistory(p.HistoryJSON)
 	p.PRs = decodePRs(p.PRsJSON)
 	p.StageTasks = decodeStageTasks(p.StageTasksJSON)
+	p.StageDone = decodeStageDone(p.StageDoneJSON)
+	// The single project-agent session is the component coordinator: backfill
+	// orchestrator_task_id from it so chats/transitions never resolve to a
+	// stale per-stage task from the previous model.
+	if strings.TrimSpace(p.OrchestratorTaskID) == "" && strings.TrimSpace(p.ComponentBlagoID) != "" {
+		var coord string
+		_ = s.reader.GetContext(ctx, &coord, s.reader.Rebind(`SELECT coordinator_id FROM conveyor_components WHERE blago_id = ? LIMIT 1`), p.ComponentBlagoID)
+		if strings.TrimSpace(coord) != "" {
+			p.OrchestratorTaskID = coord
+		}
+	}
 	// Backfill stage_tasks from history (newest entry wins) for pipelines created before stage_tasks_json existed.
 	for i := len(p.History) - 1; i >= 0; i-- {
 		h := p.History[i]
@@ -354,7 +419,7 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 	err := s.reader.GetContext(ctx, &p, s.reader.Rebind(`
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty,
+		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty, stage_done_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
 		WHERE component_blago_id = ?
@@ -362,7 +427,7 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 		LIMIT 1
 	`), comp.BlagoID)
 	if err == nil {
-		s.hydratePipeline(&p)
+		s.hydratePipeline(ctx, &p)
 		return &p, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -405,12 +470,12 @@ func (s *Store) GetOrCreateComponentPipeline(ctx context.Context, comp *Componen
 		INSERT INTO conveyor_pipelines (
 			id, component_blago_id, release_id, name, stage, gate_status,
 			prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
-			pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty,
+			pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty, stage_done_json,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`), created.ID, created.ComponentBlagoID, created.ReleaseID, created.Name, created.Stage, created.GateStatus,
 		created.PrepPRD, created.PrepArch, created.PrepUX, created.PrepEpics, 1, 1, 1, 1, created.AuditRound,
-		created.PendingTargetStage, created.PendingSummary, created.ActiveTaskID, created.StageTasksJSON, created.PRsJSON, created.HistoryJSON, "[]", "", 0,
+		created.PendingTargetStage, created.PendingSummary, created.ActiveTaskID, created.StageTasksJSON, created.PRsJSON, created.HistoryJSON, "[]", "", 0, "{}",
 		created.CreatedAt, created.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -424,7 +489,7 @@ func (s *Store) GetPipeline(ctx context.Context, id string) (*Pipeline, error) {
 	err := s.reader.GetContext(ctx, &p, s.reader.Rebind(`
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty,
+		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty, stage_done_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines WHERE id = ?
 	`), id)
@@ -434,7 +499,7 @@ func (s *Store) GetPipeline(ctx context.Context, id string) (*Pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.hydratePipeline(&p)
+	s.hydratePipeline(ctx, &p)
 	return &p, nil
 }
 
@@ -444,6 +509,10 @@ func (s *Store) SavePipeline(ctx context.Context, p *Pipeline) error {
 	p.HistoryJSON = encodeHistory(p.History)
 	p.PRsJSON = encodePRs(p.PRs)
 	p.StageTasksJSON = encodeStageTasks(p.StageTasks)
+	if p.StageDone == nil {
+		p.StageDone = map[string]bool{}
+	}
+	p.StageDoneJSON = encodeStageDone(p.StageDone)
 	p.syncEnabledStages()
 	if strings.TrimSpace(p.OrchestratorTaskID) != "" {
 		p.ActiveTaskID = p.OrchestratorTaskID
@@ -473,12 +542,12 @@ func (s *Store) SavePipeline(ctx context.Context, p *Pipeline) error {
 		SET release_id = ?, name = ?, stage = ?, gate_status = ?,
 		    prep_prd = ?, prep_arch = ?, prep_ux = ?, prep_epics = ?,
 		    docs_required = ?, blackbox_required = ?, testnet_required = ?, approval_required = ?, audit_round = ?, pending_target_stage = ?,
-		    pending_summary = ?, active_task_id = ?, stage_tasks_json = ?, prs_json = ?, history_json = ?, enabled_stages_json = ?, orchestrator_task_id = ?, stage_context_dirty = ?, updated_at = ?
+		    pending_summary = ?, active_task_id = ?, stage_tasks_json = ?, prs_json = ?, history_json = ?, enabled_stages_json = ?, orchestrator_task_id = ?, stage_context_dirty = ?, stage_done_json = ?, updated_at = ?
 		WHERE id = ?
 	`), p.ReleaseID, p.Name, p.Stage, p.GateStatus,
 		p.PrepPRD, p.PrepArch, p.PrepUX, p.PrepEpics,
 		docsInt, bbInt, testnetInt, approvalInt, p.AuditRound, p.PendingTargetStage,
-		p.PendingSummary, p.ActiveTaskID, p.StageTasksJSON, p.PRsJSON, p.HistoryJSON, p.EnabledStagesJSON, p.OrchestratorTaskID, dirtyInt, p.UpdatedAt, p.ID)
+		p.PendingSummary, p.ActiveTaskID, p.StageTasksJSON, p.PRsJSON, p.HistoryJSON, p.EnabledStagesJSON, p.OrchestratorTaskID, dirtyInt, p.StageDoneJSON, p.UpdatedAt, p.ID)
 	return err
 }
 
@@ -488,10 +557,14 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 	err := s.reader.SelectContext(ctx, &items, `
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty,
+		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty, stage_done_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
 		WHERE stage != 'done'
+		  AND EXISTS (
+			SELECT 1 FROM conveyor_components c
+			WHERE c.blago_id = conveyor_pipelines.component_blago_id AND c.status = 'ACTIVE'
+		  )
 		ORDER BY
 			CASE WHEN gate_status = 'waiting_approval' THEN 0 ELSE 1 END,
 			updated_at DESC
@@ -515,7 +588,7 @@ func (s *Store) ListDashboardPipelines(ctx context.Context) ([]Pipeline, error) 
 		}
 	}
 	for i := range items {
-		s.hydratePipeline(&items[i])
+		s.hydratePipeline(ctx, &items[i])
 		if m, ok := compMeta[items[i].ComponentBlagoID]; ok {
 			items[i].ComponentTitle = m.compTitle
 			items[i].ProjectBlagoID = m.projID
@@ -583,6 +656,9 @@ func validateTransitionEnabled(from, to PipelineStage, enabled map[string]bool) 
 	if from == PipeDone {
 		return fmt.Errorf("этап «Готово» терминальный: компонент завершён и готов к приёмке в Благоросте")
 	}
+	if to == PipeDone && from == PipePrep {
+		return nil // Master closes a conveyor that never entered production
+	}
 	if to != PipeDone && !enabled[string(to)] {
 		return fmt.Errorf("этап «%s» выключен галочкой в настройках конвейера", stageLabelRU(to))
 	}
@@ -605,17 +681,18 @@ func ValidatePipelineTransition(from, to PipelineStage, docsRequired, blackboxRe
 // PipelineOptionsPatch updates optional checkboxes (PRD/Arch/UX/Epics statuses,
 // docs/blackbox/testnet/approval/audit/retro, or the whole enabled-stage list).
 type PipelineOptionsPatch struct {
-	PrepPRD          *string   `json:"prep_prd"`
-	PrepArch         *string   `json:"prep_arch"`
-	PrepUX           *string   `json:"prep_ux"`
-	PrepEpics        *string   `json:"prep_epics"`
-	DocsRequired     *bool     `json:"docs_required"`
-	BlackboxRequired *bool     `json:"blackbox_required"`
-	TestnetRequired  *bool     `json:"testnet_required"`
-	ApprovalRequired *bool     `json:"approval_required"`
-	AuditRequired    *bool     `json:"audit_required"`
-	RetroRequired    *bool     `json:"retro_required"`
-	EnabledStages    *[]string `json:"enabled_stages"`
+	PrepPRD          *string          `json:"prep_prd"`
+	PrepArch         *string          `json:"prep_arch"`
+	PrepUX           *string          `json:"prep_ux"`
+	PrepEpics        *string          `json:"prep_epics"`
+	DocsRequired     *bool            `json:"docs_required"`
+	BlackboxRequired *bool            `json:"blackbox_required"`
+	TestnetRequired  *bool            `json:"testnet_required"`
+	ApprovalRequired *bool            `json:"approval_required"`
+	AuditRequired    *bool            `json:"audit_required"`
+	RetroRequired    *bool            `json:"retro_required"`
+	EnabledStages    *[]string        `json:"enabled_stages"`
+	StageDone        *map[string]bool `json:"stage_done"`
 }
 
 // UpdateComponentPipelineOptions updates optional prep checkboxes and stage flags.
@@ -701,6 +778,29 @@ func (b *BlagoBridge) UpdateComponentPipelineOptions(ctx context.Context, compon
 			ordered = append(ordered, k)
 		}
 	}
+	if patch.StageDone != nil {
+		if p.StageDone == nil {
+			p.StageDone = map[string]bool{}
+		}
+		for k, v := range *patch.StageDone {
+			p.StageDone[strings.TrimSpace(k)] = v
+		}
+	}
+	// Prep readiness is mirrored into stage_done so every stage shows one ✓ state.
+	syncPrepDone := func(status, key string) {
+		if p.StageDone == nil {
+			p.StageDone = map[string]bool{}
+		}
+		if status == "done" {
+			p.StageDone[key] = true
+		} else if status != "disabled" {
+			p.StageDone[key] = false
+		}
+	}
+	syncPrepDone(p.PrepPRD, "prd")
+	syncPrepDone(p.PrepArch, "arch")
+	syncPrepDone(p.PrepUX, "ux")
+	syncPrepDone(p.PrepEpics, "epics")
 	p.EnabledStages = ordered
 	p.EnabledStagesJSON = encodeEnabledStages(ordered)
 	if err := b.store.SavePipeline(ctx, p); err != nil {
@@ -785,6 +885,28 @@ func (b *BlagoBridge) TransitionComponentPipeline(ctx context.Context, component
 	automatic := isAutomaticTransition(actor, req.RunAutomation)
 
 	prevStage := p.Stage
+	// Moving forward marks every enabled stage left behind as done (explicit,
+	// unmarkable ✓), mirroring the prep readiness model across the whole line.
+	if p.StageDone == nil {
+		p.StageDone = map[string]bool{}
+	}
+	if stageIndex(req.TargetStage) > stageIndex(prevStage) {
+		enabledNow := p.syncEnabledStages()
+		for i := stageIndex(prevStage); i < stageIndex(req.TargetStage); i++ {
+			st := canonicalStageOrder[i]
+			if st == PipePrep {
+				for _, pk := range []string{"prd", "arch", "ux", "epics"} {
+					if enabledNow[pk] {
+						p.StageDone[pk] = true
+					}
+				}
+				continue
+			}
+			if enabledNow[string(st)] {
+				p.StageDone[string(st)] = true
+			}
+		}
+	}
 	p.Stage = req.TargetStage
 	p.PendingTargetStage = ""
 	p.PendingSummary = ""
@@ -1083,7 +1205,7 @@ func (b *BlagoBridge) conveyorStageContextPrefix(ctx context.Context, taskID, se
 	err := b.store.reader.GetContext(ctx, &p, b.store.reader.Rebind(`
 		SELECT id, component_blago_id, release_id, name, stage, gate_status,
 		       prep_prd, prep_arch, prep_ux, prep_epics, docs_required, blackbox_required, testnet_required, approval_required, audit_round,
-		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty,
+		       pending_target_stage, pending_summary, active_task_id, stage_tasks_json, prs_json, history_json, enabled_stages_json, orchestrator_task_id, stage_context_dirty, stage_done_json,
 		       created_at, updated_at
 		FROM conveyor_pipelines
 		WHERE orchestrator_task_id = ? AND stage_context_dirty != 0
@@ -1093,7 +1215,7 @@ func (b *BlagoBridge) conveyorStageContextPrefix(ctx context.Context, taskID, se
 	if err != nil {
 		return ""
 	}
-	b.store.hydratePipeline(&p)
+	b.store.hydratePipeline(ctx, &p)
 	noteSuffix := ""
 	for i := len(p.History) - 1; i >= 0; i-- {
 		if p.History[i].Action == "transition" {

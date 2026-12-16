@@ -156,6 +156,7 @@ func InitSchema(db *sqlx.DB) error {
 	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN enabled_stages_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN orchestrator_task_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN stage_context_dirty INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE conveyor_pipelines ADD COLUMN stage_done_json TEXT NOT NULL DEFAULT '{}'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN allowed_project_ids TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN allowed_component_ids TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = db.Exec(`ALTER TABLE conveyor_user_blago_accounts ADD COLUMN last_pull_at TEXT NOT NULL DEFAULT ''`)
