@@ -6,7 +6,6 @@
 @import "./dockview-theme.css";
 
 @source "../components/**/*.{js,ts,jsx,tsx}";
-@source "../src/conveyor/**/*.{js,ts,jsx,tsx}";
 @source "../../packages/ui/src/**/*.{js,ts,jsx,tsx}";
 
 @custom-variant dark (&:is(.dark *));

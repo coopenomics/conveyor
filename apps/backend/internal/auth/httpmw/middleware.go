@@ -58,11 +58,6 @@ func Middleware(svc *auth.Service) gin.HandlerFunc {
 			return
 		}
 		path := c.Request.URL.Path
-		if path == "/mcp/blago" && (c.ClientIP() == "127.0.0.1" || c.ClientIP() == "::1") {
-			authn.SetOnGin(c, SyntheticIdentity())
-			c.Next()
-			return
-		}
 		if isPublicPath(c.Request.Method, path) || isDeferredPath(c, path) {
 			c.Next()
 			return

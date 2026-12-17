@@ -53,9 +53,6 @@ import (
 	// SSH executor reachability poller
 	reachabilitypkg "github.com/kandev/kandev/internal/executors/reachability"
 
-	// Conveyor extension (ADR-1 isolated module)
-	"github.com/kandev/kandev/internal/conveyor"
-
 	// GitHub integration
 	githubpkg "github.com/kandev/kandev/internal/github"
 	gitlabpkg "github.com/kandev/kandev/internal/gitlab"
@@ -3445,14 +3442,6 @@ func buildHTTPServer(
 			}
 			return errors.Join(hostErr, lifecycleMgr.DrainExecutionPolicy(drainCtx))
 		})
-	if dbPool != nil {
-		if _, err := conveyor.Attach(ctx, router, dbPool.Writer(), dbPool.Reader(), log.Zap(), addRestoreCleanup, conveyor.RuntimeDeps{
-			TaskSvc:  services.Task,
-			EventBus: eventBus,
-		}); err != nil {
-			return nil, fmt.Errorf("attach conveyor module: %w", err)
-		}
-	}
 	registerRoutes(routeParams{
 		ctx:                           ctx,
 		router:                        router,

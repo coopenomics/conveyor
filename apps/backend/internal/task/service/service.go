@@ -483,7 +483,6 @@ type Service struct {
 	workspaceCollaboration          WorkspaceCollaborationBoundary
 	workspaceCollaborationStore     WorkspaceCollaborationStore
 	executorIdentityResolver        func(context.Context, string) (authn.Identity, bool)
-	messageCreateHook               func(ctx context.Context, req *CreateMessageRequest) string
 	workspaces                      repository.WorkspaceRepository
 	userDirectory                   UserDirectory
 	unitPlacer                      UnitPlacer
@@ -763,34 +762,6 @@ func (s *Service) SetAttachmentService(attachments *AttachmentService) {
 // same storage boundary instead of creating competing service instances.
 func (s *Service) AttachmentService() *AttachmentService {
 	return s.attachmentSvc
-}
-
-// SetMessageCreateHook registers an optional prefix hook for user messages.
-// The hook returns a one-line context prefix to prepend to the message content
-// (empty = no-op). Conveyor uses it to tell the single project agent that the
-// Master manually switched the pipeline stage: manual switches send nothing on
-// their own, so the first following user message carries the stage note.
-func (s *Service) SetMessageCreateHook(hook func(ctx context.Context, req *CreateMessageRequest) string) {
-	s.messageCreateHook = hook
-}
-
-// applyMessageCreateHook prepends the registered hook prefix to a user message.
-// Agent-authored messages and conveyor's own stage prompts (metadata flag) are skipped.
-func (s *Service) applyMessageCreateHook(ctx context.Context, req *CreateMessageRequest) {
-	if s == nil || s.messageCreateHook == nil || req == nil {
-		return
-	}
-	if req.AuthorType == "agent" {
-		return
-	}
-	if req.Metadata != nil && req.Metadata["conveyor_stage_prompt"] == true {
-		return
-	}
-	prefix := s.messageCreateHook(ctx, req)
-	if prefix == "" || strings.HasPrefix(strings.TrimSpace(req.Content), prefix) {
-		return
-	}
-	req.Content = prefix + "\n\n" + req.Content
 }
 
 // AttachmentRepository returns the attachment registry repository used by the

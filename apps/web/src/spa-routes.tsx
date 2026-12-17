@@ -93,7 +93,6 @@ const ThreadsPageClient = lazy(() =>
   })),
 );
 const EMPTY_REPOSITORIES: Repository[] = [];
-const ConveyorView = lazy(() => import("./conveyor").then((m) => ({ default: m.ConveyorView })));
 const EMPTY_TASKS_METADATA: TasksListMetadataReady = { workflows: false, repositories: false };
 const READY_TASKS_METADATA: TasksListMetadataReady = { workflows: true, repositories: true };
 
@@ -113,7 +112,6 @@ export type SpaRoute =
       simple?: string;
       mode?: string;
     }
-  | { kind: "conveyor"; componentId?: string }
   | { kind: "tasks" }
   | { kind: "threads" }
   | { kind: "github" }
@@ -190,7 +188,6 @@ export function resolveSpaRoute(
       ? { kind: "integratedControl" as const }
       : null) ??
     resolveTaskDetailRoute(normalized, searchParams) ??
-    resolveConveyorRoute(normalized) ??
     resolveRunsRoute(normalized, searchParams) ??
     resolveTopLevelRoute(normalized, searchParams) ??
     resolveCanvasRoute(normalized, options.canvasesEnabled === true) ??
@@ -200,14 +197,6 @@ export function resolveSpaRoute(
     resolvePluginRoute(normalized) ??
     resolveKanbanRoute(searchParams)
   );
-}
-
-function resolveConveyorRoute(normalized: string): SpaRoute | null {
-  if (normalized === "/conveyor") return { kind: "conveyor" };
-  const match = normalized.match(/^\/conveyor\/components\/([^/]+)$/);
-  if (!match) return null;
-  const componentId = decodeURIComponent(match[1]);
-  return componentId ? { kind: "conveyor", componentId } : null;
 }
 
 // The destination resolves only where the flag is enabled; disabled falls
@@ -390,12 +379,6 @@ function useTasksBootPage(route: SpaRoute, tasksPage: BootRouteData["tasksPage"]
   return bootPage.current;
 }
 
-function isAuthRoute(
-  route: SpaRoute,
-): route is Extract<SpaRoute, { kind: "login" | "setup" | "invite" }> {
-  return route.kind === "login" || route.kind === "setup" || route.kind === "invite";
-}
-
 function StandardSpaRoutes({
   route,
   routeData,
@@ -410,15 +393,8 @@ function StandardSpaRoutes({
   // Reaching /login, /setup, or /invite here means the pre-auth gate in
   // main.tsx already decided the app shell should render (authenticated, or
   // auth disabled) — those paths are stale, so bounce to the kanban home.
-  if (isAuthRoute(route)) {
+  if (route.kind === "login" || route.kind === "setup" || route.kind === "invite") {
     return <AuthRouteRedirect />;
-  }
-  if (route.kind === "conveyor") {
-    return (
-      <Suspense fallback={<RouteLoading routeNameKey="common:loading" />}>
-        <ConveyorView componentId={route.componentId} />
-      </Suspense>
-    );
   }
   if (route.kind === "canvas" || route.kind === "canvasSettings") {
     return <CanvasRoute route={route} enabled={canvasesEnabled} />;
